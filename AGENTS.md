@@ -119,9 +119,19 @@ Where the time goes in the last row (medians): encode 11 ms, captured to fully r
 | 5% loss, resends only | median 75 ms, p95 181 | median 84 ms, p95 132 | 51 |
 | 5% loss, with spare packets | median 60 ms, p95 90 | median 49 ms, p95 62 | 110 |
 
-`fast/spare.swift` rebuilds lost packets from spares (Reed-Solomon); the sender adds them only when the viewer reports loss. Apple's app has not been tested at 120, or with loss.
+`fast/spare.swift` rebuilds lost packets from spares (Reed-Solomon); the sender adds them only when the viewer reports loss. 
+**Apple's app on the same 120 test**, High Performance, two runs of 25 trials back to back: still screen median 48 then 64 ms, moving screen 52 then 61 ms, 60.0 and 59.7 new pictures a second of 120 sent. So on delay the two apps are level: Apple's own spread covers ours. The frame rate difference is real and repeated.
 
-The still-screen delay is worse and more variable than the moving one, cause unknown. It is not a win over Apple's 57 ms.
+**Both apps with 5% of packets really dropped** (`bench/badnet.sh`, on the viewing Mac, random loss on everything arriving from the mini; ping confirmed 5.0% before and 4.5% after). Two runs of 20 trials each, square drawing at 120:
+
+| | Delay, still screen | Delay, moving screen | New pictures a second |
+|---|---|---|---|
+| Apple, High Performance | median 88 and 105 ms | median 271 and 534 ms, 13 of 40 never seen within a second | 0.5 and 1.0 |
+| Ours | median 60 and 54 ms | median 52 and 52 ms, none missed | 110 and 104 |
+
+Apple's delays are if anything flattering: a change that arrived late was sometimes counted for the next trial (hence its "best" of 1 to 6 ms). Limits: one Mac pair, one network, random rather than bursty loss, 5% only. Test 1% and 2% too, which are more like everyday Wi-Fi.
+
+The still-screen delay is worse and more variable than the moving one, cause unknown. It is inside Apple's range.
 
 First picture after connecting: 196 to 308 ms in seven tries, no resends, after spreading a full picture's packets out. Sent in one burst it overflowed the link and caused about 1,000 resends.
 
@@ -180,7 +190,7 @@ The language guide is `~/.blood/default/share/skill/SKILL.md`, plus `blood guide
 Decided 2026-12-28: build our own optional sender for the remote Mac (`fast/`), and keep Apple's server as the fallback for Macs without it.
 
 1. Find why a still screen is slower than a moving one.
-2. Repeat the comparison with Apple's app, alternating the two, several runs each. Give both the same real packet loss at the network level, since `--lose` only affects our viewer.
+2. Repeat the comparison with 1% and 2% real loss (`bench/badnet.sh`), and on a phone hotspot.
 3. Try keeping mouse and keyboard on Apple's server, so the sender needs no System & App Protection Override.
 4. Move the fast viewer into the Blood app, then reconnect, sound and clipboard.
 
