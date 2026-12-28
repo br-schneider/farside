@@ -1,0 +1,19 @@
+Package {
+    name: "app"
+    toolchain: "0.0.26"
+    entry: "app.main"
+    caps: [.Stdio]
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.tokens", source: .Blood }
+    ]
+    ffi: Ffi {
+        symbols: ["ss_*"]
+        macos: Link {
+            c_sources: ["srp.c", "session.m"]
+            c_flags: ["-fobjc-arc", "-O2"]
+            libs: ["z"]
+            frameworks: ["AppKit", "Carbon", "ApplicationServices", "CoreVideo", "IOSurface", "Security"]
+        }
+    }
+}

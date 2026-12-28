@@ -1,0 +1,48 @@
+# Mac screen sharing
+
+A small, fast alternative to Apple's Screen Sharing app, written in [Blood](https://blood-lang.org). It connects to the screen sharing server already built into macOS, so there is nothing to install on the Mac you are controlling.
+
+**Early and experimental.** It connects, shows the screen, and sends keyboard, mouse and scroll. It has been used against one Mac mini running macOS 27.3.1.
+
+## What works
+
+- Logging in with the Mac's normal account, and an encrypted connection
+- Your whole keyboard goes to the remote Mac, including ⌘Q, ⌘Tab and ⌘Space
+- Pressing both ⌘ keys together gives your keyboard back; clicking the picture sends it to the remote Mac again
+
+## What doesn't yet
+
+- High Performance (60 fps) video. It uses the slower Standard mode, so video and fast scrolling feel heavier
+- Sound, clipboard, automatic reconnect, saved passwords, resizing the remote display
+- It has not been compared with Apple's app for speed
+
+## Build and run
+
+You need Apple silicon, macOS 15 or later, Command Line Tools 16.3 or later, and Blood 0.0.26. `AGENTS.md` has the Blood install steps.
+
+```sh
+cd app
+export PATH="$HOME/.blood/bin:$PATH"
+blood build app.main -o ./app
+./app
+```
+
+Turn on Screen Sharing or Remote Management on the other Mac, then enter its address, your account name and password. macOS will ask for Accessibility permission, which is needed to send shortcuts like ⌘Tab.
+
+`./app/test.sh` checks the login code against published test vectors and runs the app against a stand-in server on your own Mac.
+
+## Security
+
+- The app only uses the login method (SRP) that never sends the password and makes the other Mac prove it knows it. It refuses the older one.
+- The password is kept in memory while the app is open, and never saved or logged. The address and account name are saved.
+- The login and encryption code has not been independently audited. Use it over a network you trust or a VPN, not the open internet.
+
+## Credits
+
+Apple doesn't document this protocol. This project relies on the work of [Marionette](https://github.com/TuringSoftware/Marionette), [remotex](https://github.com/andrewtheguy/remotex) and [rootshell-vnc](https://github.com/kitknox/rootshell-vnc). See `NOTICE`.
+
+Not affiliated with or endorsed by Apple.
+
+## License
+
+Apache License 2.0. See `LICENSE`.

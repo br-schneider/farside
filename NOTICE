@@ -1,0 +1,40 @@
+Mac screen sharing
+Copyright 2026 Brett Schneider
+
+Licensed under the Apache License, Version 2.0.
+
+This product includes work adapted from:
+
+Marionette, https://github.com/TuringSoftware/Marionette
+  Copyright 2026 Turing Software, LLC. Apache License 2.0 (its Packages directory, except
+  SwiftVNCClient, which is not used here). The login, record encryption and message layouts in
+  app/srp.c and app/session.m were rewritten in C and Objective-C from its Swift packages and
+  protocol notes.
+
+remotex, https://github.com/andrewtheguy/remotex
+  Copyright (c) 2026 Andrew Chen. MIT License, below. Marionette's message layouts follow its
+  protocol description and constants.
+
+rootshell-vnc, https://github.com/kitknox/rootshell-vnc
+  Copyright (c) 2026 Rootshell LLC, Kit Knox. MIT License, below. Marionette adapts behaviour
+  from it.
+
+MIT License
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

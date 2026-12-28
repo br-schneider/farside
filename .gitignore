@@ -1,0 +1,11 @@
+*.mp4
+/spike
+/native
+/out
+*.png
+keys/keys
+app/app
+app/srp_test
+AGENTS.local.md
+__pycache__/
+.DS_Store

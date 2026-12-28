@@ -1,0 +1,88 @@
+namespace app
+
+extern service Session {
+    fn start(host: u64) -> u64 = "ss_start"
+    fn tick() -> u64 = "ss_tick"
+    fn take() -> u64 = "ss_take"
+    fn fit() -> u64 = "ss_fit"
+    fn size() -> u64 = "ss_size"
+    fn testing() -> u64 = "ss_testing"
+    fn stop() -> u64 = "ss_stop"
+}
+
+@derive(Copy)
+struct Fit {
+    slot: ui.ExternalSlot
+    ready: bool
+    x: f32
+    y: f32
+    w: f32
+    h: f32
+}
+
+// Session packs four 16-bit numbers, each in 1/16 pt.
+fn part(v: u64, shift: u64) -> f32 { ((v >> shift) & 65535u64).to_f32() / 16.0 }
+
+fn view(f: Fit, mut v: ui.View<()>) {
+    let pad = ui.Insets { left: f.x, top: f.y }
+    v.stack("root", ui.Box { w: .Fill, h: .Fill, pad: pad, style: v.style(ui.Style { bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, 1.0)) }) }) { mut v =>
+        if f.ready { v.image("picture", ui.Size { w: f.w, h: f.h }, ui.ImageId.external(f.slot)) }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, ui.MacUnsafeHost, std.sys.SystemStdio, Session } {
+        let sh = ui.Window.open(1280.0, 720.0, "Mac screen sharing", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
+        if !sh.is_open() { return 2u8 }
+        let slot = ui.ExternalSlot { raw: 1u32 }
+        let text = ui.OutlineText { advance: 8.5 }
+        let w = ui.Scene.open<()>(64, 1280.0, 720.0)
+        let ev: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(64, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
+        if Session.start(sh.host_handle()) == 0u64 {
+            sh.close()
+            return 3u8
+        }
+        let size: u64 = 0
+        let ready = false
+        let quit = false
+        while !quit {
+            let n = {
+                let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0u64, 64u64)
+                sh.poll(50u64, mut into)
+            }
+            for i in 0..n {
+                if ev.get(i).kind == 10u32 { quit = true }
+            }
+            if Session.tick() == 0u64 { quit = true }
+            let redraw = false
+            let now = Session.size()
+            if now != size && now != 0u64 {
+                size = now
+                w = ui.Scene.open<()>(64, part(size, 16u64), part(size, 0u64))
+                redraw = true
+            }
+            let picture = Session.take()
+            if picture != 0u64 {
+                if !sh.bind_external(slot, .PixelBuffer, picture, true) {
+                    let _ = Session.stop()
+                    sh.close()
+                    return 4u8
+                }
+                ready = true
+                redraw = true
+            }
+            if redraw && !quit {
+                let at = Session.fit()
+                let f = Fit { slot, ready, x: part(at, 48u64), y: part(at, 32u64), w: part(at, 16u64), h: part(at, 0u64) }
+                w.invalidate()
+                let kind = w.step_with(f, mut sh, text, view)
+                let _ = sh.present(mut w, kind, false)
+            }
+        }
+        // Only the stand-in server's picture is ever saved, never a real Mac's screen.
+        if Session.testing() == 1u64 && ready { let _ = sh.screenshot("test-picture.png") }
+        let code = Session.stop()
+        sh.close()
+        if code == 0u64 { 0u8 } else { 1u8 }
+    }
+}
