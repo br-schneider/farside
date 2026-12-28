@@ -19,6 +19,7 @@ final class Viewer {
     var pending: [UInt32: Partial] = [:], next: UInt32 = 0, askedKey = 0.0, format: CMFormatDescription?, decoder: VTDecompressionSession?
     var unacked: [(UInt32, Data)] = [], seq: UInt32 = 0
     var queued = 0.0, queuedAt = 0.0, joined = 0.0, first = false, toScreen = Stage(), trips = Stage(), bestTrip = 1e9, lastTrip = 10.0, ahead = 0.0, whole = Stage(), decode = Stage(), count = 0, nacks = 0, dropped = 0, mended = 0, arrived = 0, lossTop: UInt64 = 0, loss = 0.0, picture = CGSize.zero, sameClock = false
+    let shape = { () -> (Int, Int, Int) in let s = NSScreen.main!; return (Int(s.frame.width), Int(s.frame.height), min(120, max(30, s.maximumFramesPerSecond))) }()
     let drawQ = DispatchQueue(label: "draw", qos: .userInteractive)
 
     init() {
@@ -148,6 +149,7 @@ final class Viewer {
             var w = Writer(); w.u8(26); w.u16(Int(loss * 1000)); w.u16(Int(sent > 20 ? max(0, 1 - got / sent) * 1000 : 0)); send(w.d)
         }
         if n % 125 == 0 { send(Data([23])) }
+        if !first, n % 25 == 0 { var w = Writer(); w.u8(27); w.u16(shape.0); w.u16(shape.1); w.u8(UInt8(shape.2)); send(w.d) }
         if n % 250 == 0 { print("shown \(count) fps, captured to all here \(whole.text) ms, round trip \(trips.text) ms, decode \(decode.text) ms, to screen \(toScreen.text) ms, rebuilt \(mended), asked again for \(nacks), dropped on purpose \(dropped)"); count = 0 }
     }
     func show(_ d: Data, _ stamp: UInt64) {
@@ -211,10 +213,10 @@ final class Pane: NSView {
     override func mouseMoved(with e: NSEvent) { put(0, e) }
     override func mouseDragged(with e: NSEvent) { put(0, e) }
     override func rightMouseDragged(with e: NSEvent) { put(0, e) }
-    override func mouseDown(with e: NSEvent) { put(1, e) }
-    override func mouseUp(with e: NSEvent) { put(2, e) }
-    override func rightMouseDown(with e: NSEvent) { put(1, e, 1) }
-    override func rightMouseUp(with e: NSEvent) { put(2, e, 1) }
+    override func mouseDown(with e: NSEvent) { put(1, e, UInt32(e.clickCount) << 8) }
+    override func mouseUp(with e: NSEvent) { put(2, e, UInt32(e.clickCount) << 8) }
+    override func rightMouseDown(with e: NSEvent) { put(1, e, 1 | UInt32(e.clickCount) << 8) }
+    override func rightMouseUp(with e: NSEvent) { put(2, e, 1 | UInt32(e.clickCount) << 8) }
     override func scrollWheel(with e: NSEvent) { let k = e.hasPreciseScrollingDeltas ? 1.0 : 10; viewer.input(5, e.scrollingDeltaX * k, e.scrollingDeltaY * k, 0) }
     override func keyDown(with e: NSEvent) { viewer.input(3, 0, 0, UInt32(e.keyCode)) }
     override func keyUp(with e: NSEvent) { viewer.input(4, 0, 0, UInt32(e.keyCode)) }
@@ -224,5 +226,5 @@ let win = NSWindow(contentRect: NSRect(x: 100, y: 80, width: 1280, height: 832),
 win.title = "Fast link test"; let pane = Pane(); pane.wantsLayer = true; win.contentView = pane; win.makeFirstResponder(pane)
 win.setFrameOrigin(NSPoint(x: (NSScreen.main!.frame.width - win.frame.width) / 2, y: 70)); win.makeKeyAndOrderFront(nil); pane.fix(); app.activate(ignoringOtherApps: true)
 viewer.start()
-if let s = arg("seconds").flatMap(Double.init) { DispatchQueue.main.asyncAfter(deadline: .now() + s) { exit(0) } }
+if let s = arg("seconds").flatMap(Double.init) { DispatchQueue.main.asyncAfter(deadline: .now() + s) { viewer.send(Data([28])); usleep(50_000); exit(0) } }
 app.run()

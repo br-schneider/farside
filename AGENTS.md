@@ -212,6 +212,8 @@ The script read on 2026-12-28 had SHA-256 `274a4dcb8b763c0f565110f77aa764f26b1d4
 
 The language guide is `~/.blood/default/share/skill/SKILL.md`, plus `blood guide <topic>`.
 
+**Always-on mode** (`host --serve`): the sender waits with no extra display. When a viewer connects it makes one the viewer's size, makes it the main display and mirrors the real monitors to it, then puts everything back when the viewer leaves. The display change is `forAppOnly`, so macOS undoes it if the sender dies (checked with `kill -9`). macOS refuses display changes while the last connection's display is still going away (error 1001), so the change is retried for 3 seconds. Six quick reconnections all worked, first picture in 0.7 to 1.6 s. The real monitor shows the shared screen while connected; it is not blanked.
+
 ## Next steps
 
 Decided 2026-12-28: build our own optional sender for the remote Mac (`fast/`), and keep Apple's server as the fallback for Macs without it.

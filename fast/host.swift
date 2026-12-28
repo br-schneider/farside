@@ -1,5 +1,6 @@
 // Runs on the Mac being controlled: capture, encode, send, and repair what gets lost.
 // usage: host [--port N] [--bind ADDR] [--key FILE] [--virtual WxH@HZ] [--mbps N] [--test-square]
+// --serve: wait with no extra display, and make one the viewer's size only while it is connected.
 import AppKit
 import CryptoKit
 import ScreenCaptureKit
@@ -16,19 +17,39 @@ if !testing { // macOS shows its own prompts; both can be taken back in System S
 
 var virtualDisplay: CGVirtualDisplay?
 var display = CGMainDisplayID(), hz = 60
-if let v = arg("virtual") {
-    let n = v.split(whereSeparator: { "x@".contains($0) }).map { UInt32($0)! } // points; drawn at 2x
-    hz = Int(n[2])
+/// A display with no monitor. Points; drawn at 2x.
+func makeDisplay(_ w: UInt32, _ h: UInt32, _ rate: UInt32, tries: Int) -> Bool {
     let d = CGVirtualDisplayDescriptor()
-    d.name = "Fast Screen Sharing"; d.maxPixelsWide = n[0] * 2; d.maxPixelsHigh = n[1] * 2
-    d.sizeInMillimeters = CGSize(width: 300, height: 195); d.productID = 0x5353; d.vendorID = 0x5353; d.serialNum = UInt32.random(in: 1...0x7fffffff); d.queue = .main
+    d.name = "Fast Screen Sharing"; d.maxPixelsWide = w * 2; d.maxPixelsHigh = h * 2
+    d.sizeInMillimeters = CGSize(width: 300, height: 300 * Double(h) / Double(w)); d.productID = 0x5353; d.vendorID = 0x5353; d.serialNum = UInt32.random(in: 1...0x7fffffff); d.queue = .main
     let s = CGVirtualDisplaySettings()
-    s.hiDPI = 1; s.modes = [CGVirtualDisplayMode(width: n[0], height: n[1], refreshRate: Double(n[2]))!]
+    s.hiDPI = 1; s.modes = [CGVirtualDisplayMode(width: w, height: h, refreshRate: Double(rate))!]
     // A display outlives its process for a while if that was killed, and its serial number stays taken.
-    var ready: CGVirtualDisplay?
-    for _ in 0..<40 where ready == nil { if let v = CGVirtualDisplay(descriptor: d), v.displayID != 0, v.apply(s) { ready = v } else { usleep(250_000) } }
-    guard let made = ready else { stop("macOS refused the virtual display") }
-    virtualDisplay = made; display = made.displayID
+    for _ in 0..<tries { if let v = CGVirtualDisplay(descriptor: d), v.displayID != 0, v.apply(s) { virtualDisplay = v; display = v.displayID; hz = Int(rate); return true }; usleep(250_000) }
+    return false
+}
+/// Makes the virtual display the main one, with the real monitors showing the same thing. Lasts only as
+/// long as this process, so macOS puts the monitors back even after a crash.
+func takeOver(_ tries: Int = 30) {
+    let mine = display
+    guard mine != 0, virtualDisplay?.displayID == mine else { return } // gone or replaced meanwhile
+    var ids = [CGDirectDisplayID](repeating: 0, count: 16), n: UInt32 = 0, c: CGDisplayConfigRef?
+    CGGetOnlineDisplayList(16, &ids, &n)
+    var e = CGError.failure
+    if ids.prefix(Int(n)).contains(mine), CGBeginDisplayConfiguration(&c) == .success {
+        CGConfigureDisplayOrigin(c, mine, 0, 0)
+        for id in ids.prefix(Int(n)) where id != mine { CGConfigureDisplayMirrorOfDisplay(c, id, mine) }
+        e = CGCompleteDisplayConfiguration(c, .forAppOnly)
+    }
+    if e == .success, CGMainDisplayID() == mine { print("the shared display is the main one"); return }
+    // The last connection's display can still be on its way out, and macOS refuses changes until it's gone.
+    if tries > 0 { DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { takeOver(tries - 1) } } else { print("the shared display is NOT the main one (\(e.rawValue))") }
+}
+func giveBack() { virtualDisplay = nil; CGRestorePermanentDisplayConfiguration(); display = CGMainDisplayID(); print("displays put back") }
+let serving = flag("serve")
+if let v = arg("virtual") {
+    let n = v.split(whereSeparator: { "x@".contains($0) }).map { UInt32($0)! }
+    guard makeDisplay(n[0], n[1], n[2], tries: 40) else { stop("macOS refused the virtual display") }
 }
 
 // Without this macOS treats the sender as an idle background app and slows it down.
@@ -53,7 +74,7 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
     var peer: sockaddr_in?, sealer: Sealer?, heard = 0.0, hellos: [Data: Double] = [:]
     var session: VTCompressionSession?, stream: SCStream?, lastPicture: CVPixelBuffer?
     var frame: UInt32 = 0, sentPackets: [UInt32: [Data]] = [:], wantKey = true
-    var applied: UInt32 = 0, down = Set<UInt16>(), buttons: UInt8 = 0
+    var applied: UInt32 = 0, down = Set<UInt16>(), buttons: UInt8 = 0, clicks = 1
     var pointer = CGPoint(x: 0.5, y: flag("move") ? 0.8 : 0.5)
     var loss = 0.0, tick = 0, settle = Stage(), toCapture = Stage(), toEncode = Stage(), size = Stage(), count = 0, resent = 0
 
@@ -76,7 +97,7 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
             lock.lock(); peer = from; sealer = s; heard = nowMS(); wantKey = true; applied = 0; sentPackets = [:]; loss = 0; lock.unlock()
             udp.send(reply, from)
             print("viewer connected")
-            DispatchQueue.main.async { self.stream == nil ? self.capture() : self.again() }
+            if !serving { DispatchQueue.main.async { self.stream == nil ? self.capture() : self.again() } } // serving waits for the size
             return
         }
         lock.lock(); let s = sealer; lock.unlock()
@@ -101,6 +122,10 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
         case 24: guard let t = r.u64() else { return }; var w = Writer(); w.u8(25); w.u64(t); w.u64(UInt64(nowMS() * 1000)); send(w.d)
         case 26: if let p = r.u16() { loss = Double(min(p, 500)) / 1000; if let now = r.u16() { sendQ.async { self.adapt(Double(now) / 1000) } } }
         case 22: lock.lock(); wantKey = true; lock.unlock(); again()
+        case 27: // the viewer's screen, repeated until a picture arrives
+            guard serving, let w = r.u16(), let h = r.u16(), let rate = r.u8(), (640...3840).contains(w), (400...2400).contains(h), (30...120).contains(rate) else { return }
+            DispatchQueue.main.async { self.open(UInt32(w), UInt32(h), UInt32(rate)) }
+        case 28: DispatchQueue.main.async { self.leave("viewer left") }
         default: break
         }
     }
@@ -119,11 +144,11 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
         if kind <= 2 { pointer = CGPoint(x: Double(min(max(a, 0), 1)), y: Double(min(max(b, 0), 1))) }
         if testing { return } // the test never touches this Mac's own pointer or keys
         let r = CGDisplayBounds(display), at = CGPoint(x: r.minX + pointer.x * (r.width - 1), y: r.minY + pointer.y * (r.height - 1))
-        func mouse(_ t: CGEventType, _ b: CGMouseButton) { CGEvent(mouseEventSource: source, mouseType: t, mouseCursorPosition: at, mouseButton: b)?.post(tap: .cghidEventTap) }
+        func mouse(_ t: CGEventType, _ b: CGMouseButton) { let e = CGEvent(mouseEventSource: source, mouseType: t, mouseCursorPosition: at, mouseButton: b); if t != .mouseMoved { e?.setIntegerValueField(.mouseEventClickState, value: Int64(clicks)) }; e?.post(tap: .cghidEventTap) }
         switch kind {
         case 0: buttons & 1 != 0 ? mouse(.leftMouseDragged, .left) : buttons & 2 != 0 ? mouse(.rightMouseDragged, .right) : mouse(.mouseMoved, .left)
         case 1, 2:
-            let left = c == 0; if kind == 1 { buttons |= left ? 1 : 2 } else { buttons &= left ? ~1 : ~2 }
+            let left = c & 0xff == 0; clicks = max(1, min(3, Int(c >> 8))); if kind == 1 { buttons |= left ? 1 : 2 } else { buttons &= left ? ~1 : ~2 }
             mouse(kind == 1 ? (left ? .leftMouseDown : .rightMouseDown) : (left ? .leftMouseUp : .rightMouseUp), left ? .left : .right)
         case 3, 4:
             let code = UInt16(truncatingIfNeeded: c), e = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: kind == 3)
@@ -135,15 +160,37 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
     }
     func releaseAll() { for k in down { apply(4, 0, 0, UInt32(k)) }; if buttons & 1 != 0 { apply(2, Float(pointer.x), Float(pointer.y), 0) }; if buttons & 2 != 0 { apply(2, Float(pointer.x), Float(pointer.y), 1) } }
 
+    var shape = [UInt32](), opening = false
+    func open(_ w: UInt32, _ h: UInt32, _ rate: UInt32) { // main thread
+        if opening { return }
+        if shape == [w, h, rate], stream != nil { return }
+        opening = true; stream?.stopCapture { _ in }; stream = nil
+        if virtualDisplay != nil { virtualDisplay = nil }
+        guard makeDisplay(w, h, rate, tries: 4) else { print("macOS refused the display"); giveBack(); opening = false; return }
+        shape = [w, h, rate]
+        takeOver()
+        if session != nil { let old = session!; session = nil; encodeQ.async { VTCompressionSessionInvalidate(old) } }
+        lock.lock(); wantKey = true; lock.unlock()
+        capture()
+    }
+    func leave(_ why: String) { // main thread
+        lock.lock(); let had = sealer != nil; sealer = nil; peer = nil; lock.unlock()
+        if had { print(why) }
+        releaseAll(); stream?.stopCapture { _ in }; stream = nil
+        if serving, !shape.isEmpty { shape = []; opening = false; encodeQ.sync { lastPicture = nil }; giveBack() }
+    }
     func tidy() {
-        lock.lock(); let gone = sealer != nil && nowMS() - heard > 5000; if gone { sealer = nil; peer = nil }; lock.unlock()
-        if gone { print("viewer gone"); releaseAll(); stream?.stopCapture { _ in }; stream = nil }
+        lock.lock(); let gone = sealer != nil && nowMS() - heard > 5000; lock.unlock()
+        if gone { leave("viewer gone") }
         if count > 0 { print((flag("settle") ? "settle \(settle.text) ms, " : "") + "sent \(count) fps, capture \(toCapture.text) ms, encode \(toEncode.text) ms, \(size.text) KB, resent \(resent), limit \(Int(linkRate)) Mbps, skipped \(held)" + (testing ? ", square drew \(ticks)" : "")); ticks = 0; count = 0; if selftest { toEncode = Stage(); settle = Stage() } }
     }
 
-    func capture() {
+    func capture(_ tries: Int = 20) {
         SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: false) { content, err in
-            guard let d = content?.displays.first(where: { $0.displayID == display }) else { print("can't capture the screen: \(err?.localizedDescription ?? "display not listed")"); return }
+            guard let d = content?.displays.first(where: { $0.displayID == display }) else {
+                if err == nil, tries > 0 { DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { self.capture(tries - 1) }; return } // a new display takes a moment to be listed
+                print("can't capture the screen: \(err?.localizedDescription ?? "display not listed")"); self.opening = false; return
+            }
             let mode = CGDisplayCopyDisplayMode(display)!, c = SCStreamConfiguration()
             c.width = mode.pixelWidth; c.height = mode.pixelHeight; c.pixelFormat = ["420": kCVPixelFormatType_420YpCbCr8BiPlanarFullRange, "xf44": kCVPixelFormatType_444YpCbCr10BiPlanarFullRange][arg("format") ?? ""] ?? kCVPixelFormatType_32BGRA
             c.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(hz * 2)); c.queueDepth = 4; c.showsCursor = false
@@ -153,7 +200,7 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
             let s = SCStream(filter: SCContentFilter(display: d, excludingWindows: []), configuration: c, delegate: self)
             try? s.addStreamOutput(self, type: .screen, sampleHandlerQueue: self.encodeQ)
             s.startCapture { e in if let e { print("capture failed: \(e.localizedDescription)") } }
-            DispatchQueue.main.async { self.stream = s }
+            DispatchQueue.main.async { if serving, self.shape.isEmpty { s.stopCapture { _ in } } else { self.stream = s }; self.opening = false }
         }
     }
     func stream(_ s: SCStream, didStopWithError e: Error) { print("capture stopped: \(e.localizedDescription)"); DispatchQueue.main.async { self.stream = nil } }
@@ -255,7 +302,7 @@ func startFlash() {
 if flag("flash") { DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { startFlash() } }
 func quit() -> Never { // give the display back before leaving
     host.releaseAll(); host.stream?.stopCapture { _ in }
-    square?.win.orderOut(nil); virtualDisplay = nil
+    square?.win.orderOut(nil); if serving { host.leave("stopping") } else { virtualDisplay = nil }
     RunLoop.main.run(until: Date() + 0.4)
     print("stopped"); exit(0)
 }
