@@ -278,6 +278,21 @@ static void release_all(void) {
     for (NSNumber *code in held_keys.allKeys) send_key(held_keys[code].unsignedIntValue, code.unsignedShortValue, LMGetKbdType(), false);
     [held_keys removeAllObjects];
 }
+// Spotlight, a screenshot shortcut or any other app can swallow a key's release, and the other Mac would
+// go on thinking it is held: every click a command-click. So let go of whatever isn't really down.
+static void let_go(void) {
+    if (!held_keys.count || getenv("SCREENSHARE_TEST_NO_LET_GO")) return;
+    CGEventFlags f = CGEventSourceFlagsState(kCGEventSourceStateHIDSystemState) | CGEventSourceFlagsState(kCGEventSourceStateCombinedSessionState);
+    for (NSNumber *code in held_keys.allKeys) {
+        uint16_t c = code.unsignedShortValue;
+        CGEventFlags mask = c == kVK_Command || c == kVK_RightCommand ? kCGEventFlagMaskCommand : c == kVK_Shift || c == kVK_RightShift ? kCGEventFlagMaskShift
+            : c == kVK_Option || c == kVK_RightOption ? kCGEventFlagMaskAlternate : c == kVK_Control || c == kVK_RightControl ? kCGEventFlagMaskControl : 0;
+        bool held = mask ? (f & mask) != 0 : CGEventSourceKeyState(kCGEventSourceStateHIDSystemState, c) || CGEventSourceKeyState(kCGEventSourceStateCombinedSessionState, c);
+        if (held) continue;
+        send_key(held_keys[code].unsignedIntValue, c, LMGetKbdType(), false);
+        [held_keys removeObjectForKey:code];
+    }
+}
 static void set_title(NSString *hint) {
     bool numeric = [server rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@"0123456789.:"].invertedSet].location == NSNotFound;
     win.title = [NSString stringWithFormat:@"%@ (%@)", numeric ? server : [server componentsSeparatedByString:@"."][0], hint];
@@ -418,6 +433,7 @@ static void observe(NSEvent *e) {
             if (!locate(e, &x, &y)) break; // title bar
             if (!capturing) { user_released = false; set_capture(true); }
             if (!can_send()) break;
+            let_go();
             click_count = (int)MAX(e.clickCount, 1);
             buttons |= e.type == NSEventTypeLeftMouseDown ? 1 : e.type == NSEventTypeRightMouseDown ? 2 : 4;
             send_pointer(x, y);
@@ -979,6 +995,7 @@ uint64_t ss_tick(void) {
         (void)wrong;
         return ask(why) ? 1 : 0;
     }
+    let_go();
     if (testing) {
         if (now > test_until) return 0;
         test_input();
@@ -1027,8 +1044,11 @@ static void test_input(void) {
             NSRect at = [win convertRectToScreen:NSMakeRect(mid.x, mid.y, 0, 0)];
             CGEventSetLocation(e, CGPointMake(at.origin.x, NSScreen.screens[0].frame.size.height - at.origin.y));
             CGEventPostToPid(getpid(), e); CFRelease(e); break; }
-        case 6: key(kVK_Command, true, cmd); key(kVK_RightCommand, true, both); break;
-        case 7: fprintf(stderr, "both command keys released the keyboard: %s\n", capturing ? "NO" : "yes"); key(kVK_ANSI_Z, true, 0); key(kVK_ANSI_Z, false, 0); break;
+        case 6: key(kVK_Option, true, kCGEventFlagMaskAlternate | 0x20); break; // its release never comes
+        case 7: break;
+        case 8: mouse(NSEventTypeRightMouseDown); mouse(NSEventTypeRightMouseUp); break;
+        case 9: key(kVK_Command, true, cmd); key(kVK_RightCommand, true, both); break;
+        case 10: fprintf(stderr, "both command keys released the keyboard: %s\n", capturing ? "NO" : "yes"); key(kVK_ANSI_Z, true, 0); key(kVK_ANSI_Z, false, 0); break;
         default: break;
     }
 }

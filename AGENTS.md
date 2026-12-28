@@ -222,6 +222,8 @@ Decided 2026-12-28: our own optional sender for the remote Mac (`fast/`), with A
 
 The app over the real link, sharing the real desktop, three runs of 12 to 15 trials: still 53, 54 and 54 ms, moving 49, 50 and 47 ms, and 79, 118 and 118 pictures a second. A run with only the motion check read as 99. The low ones came with dips in what the sender itself sent; the cause on that side is not known.
 
+Brett's first hands-on try was good, except that Dock clicks acted as command-clicks. Likely cause, not caught in the act: another app swallowed the release of Command. `let_go()` in `app/session.m` now releases anything the keyboard says isn't down, and `app/test.sh` covers it.
+
 1. Use it for real work: pointer shapes, double-click, dragging, shortcuts, typing, reconnecting after sleep.
 2. Clipboard, then sound.
 3. Retest with `bench/badnet.sh`: the link control and the app are both newer than the Apple comparisons.

@@ -31,6 +31,7 @@ SCREENSHARE_TEST_PASSWORD= SCREENSHARE_FAST_PORT=6110 SCREENSHARE_FAST_TEST_KEY=
 wait
 need fast "viewer connected"; need fast "input 1 0 x1 at 2"; need fast "input 2 0 x1"; need fast "input 3 0"; need fast "input 3 55"; need fast "input 3 12"; need fast "input 5"; need fast "released the keyboard: yes"; need fast "viewer left"
 if grep -q "input 3 6 " "$D/fast.srv"; then echo "FAIL  fast: a key leaked after release"; bad=1; else echo "ok    fast: nothing sent after release"; fi
+if awk '/input 4 58 /{up=1} /input 1 1 /{exit !up} END{if(!up)exit 1}' "$D/fast.srv"; then echo "ok    fast: let go of a key whose release never came"; else echo "FAIL  fast: a key stayed held during a click"; bad=1; fi
 need stranger "didn't answer"
 [ "$(grep -c 'viewer connected' "$D/fast.srv")" = 1 ] && echo "ok    stranger: wrong key refused" || { echo "FAIL  stranger got in"; bad=1; }
 [ $bad = 0 ] && echo "all passed" || { cat "$D"/*; exit 1; }
