@@ -6,9 +6,11 @@
 keys/keys
 app/app
 app/srp_test
+app/lib/
 AGENTS.local.md
 __pycache__/
 .DS_Store
 bench/probe
 bench/stimulus
 fast/build/
+app/build/

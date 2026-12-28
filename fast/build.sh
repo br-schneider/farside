@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds build/viewer and "build/Fast Screen Host.app", signed with a key made on this Mac. A steady
+# Builds build/viewer, ../app/lib/libfast.dylib and "build/Fast Screen Host.app", signed with a key made on this Mac. A steady
 # signature is what lets the other Mac remember its permissions between builds.
 set -eu
 cd "$(dirname "$0")"
@@ -18,8 +18,9 @@ fi
 A="build/Fast Screen Host.app"; mkdir -p "$A/Contents/MacOS" build/h build/v
 cp Info.plist "$A/Contents/"; cp host.swift build/h/main.swift; cp viewer.swift build/v/main.swift
 swiftc -O -swift-version 5 -suppress-warnings -import-objc-header private.h link.swift spare.swift build/h/main.swift -o "$A/Contents/MacOS/host" -Xlinker -undefined -Xlinker dynamic_lookup & a=$!
-swiftc -O -swift-version 5 -suppress-warnings -import-objc-header private.h link.swift spare.swift build/v/main.swift -o build/viewer & b=$!
-wait $a; wait $b
+swiftc -O -swift-version 5 -suppress-warnings -import-objc-header private.h link.swift spare.swift player.swift build/v/main.swift -o build/viewer & b=$!
+mkdir -p ../app/lib; swiftc -O -swift-version 5 -suppress-warnings -target arm64-apple-macos15.0 -emit-library -module-name fast link.swift spare.swift player.swift embed.swift -o ../app/lib/libfast.dylib -Xlinker -install_name -Xlinker @rpath/libfast.dylib & c=$!
+wait $a; wait $b; wait $c
 security unlock-keychain -p "$(cat "$C/signing-password")" "$K"
 codesign --force --keychain "$K" -s "Fast Screen Host (local)" "$A"
 codesign --verify --strict "$A" && codesign -d -r- "$A" 2>&1 | grep designated

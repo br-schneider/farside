@@ -12,7 +12,8 @@ Package {
         macos: Link {
             c_sources: ["srp.c", "session.m"]
             c_flags: ["-fobjc-arc", "-O2"]
-            libs: ["z"]
+            libs: ["z", "fast"]
+            ld_flags: ["-Llib", "-Wl,-rpath,@loader_path/lib"]
             frameworks: ["AppKit", "Carbon", "ApplicationServices", "CoreVideo", "IOSurface", "Security"]
         }
     }

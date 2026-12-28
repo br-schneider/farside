@@ -216,12 +216,17 @@ The language guide is `~/.blood/default/share/skill/SKILL.md`, plus `blood guide
 
 ## Next steps
 
-Decided 2026-12-28: build our own optional sender for the remote Mac (`fast/`), and keep Apple's server as the fallback for Macs without it.
+Decided 2026-12-28: our own optional sender for the remote Mac (`fast/`), with Apple's server as the fallback for Macs without it.
 
-1. Retest the new link control with `bench/badnet.sh`, then find why a still screen is slower than a moving one.
-2. Repeat the comparison on a phone hotspot, and with loss that comes in bursts.
-3. Try keeping mouse and keyboard on Apple's server, so the sender needs no System & App Protection Override.
-4. Move the fast viewer into the Blood app, then reconnect, sound and clipboard.
+**In the app now:** `fast/embed.swift` builds to `app/lib/libfast.dylib`, which `app/session.m` calls. The picture is a layer over Blood's view, so Blood's loop adds no delay. Pairing is one 20-character code (100 random bits, turned into the 32-byte key with HKDF), shown by the sender's menu bar item and saved per Mac in `~/.config/mac-screen-sharing/keys/`. The link reconnects by itself. The remote pointer's shape is sent separately and drawn locally. `app/bundle.sh` makes the double-clickable app; `app/test.sh` covers the fast link too.
+
+The app over the real link, sharing the real desktop, three runs of 12 to 15 trials: still 53, 54 and 54 ms, moving 49, 50 and 47 ms, and 79, 118 and 118 pictures a second. A run with only the motion check read as 99. The low ones came with dips in what the sender itself sent; the cause on that side is not known.
+
+1. Use it for real work: pointer shapes, double-click, dragging, shortcuts, typing, reconnecting after sleep.
+2. Clipboard, then sound.
+3. Retest with `bench/badnet.sh`: the link control and the app are both newer than the Apple comparisons.
+4. An outside review of the login and encryption before inviting anyone to install it.
+5. Find why a still screen is slower than a moving one.
 
 ## Protocol references
 

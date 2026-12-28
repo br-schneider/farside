@@ -1,10 +1,11 @@
 #!/bin/sh
 # Builds the app and checks it against published login vectors and a stand-in server on this Mac.
-# Opens windows for about 20 seconds; leave the keyboard alone. Never contacts a real Mac.
+# Opens windows for about 40 seconds; leave the keyboard alone. Never contacts a real Mac.
 set -eu
 cd "$(dirname "$0")"
 export PATH="$HOME/.blood/bin:$PATH"
 xcrun clang -O2 -Wall srp.c srp_test.c -o srp_test && ./srp_test
+[ -f lib/libfast.dylib ] || ../fast/build.sh >/dev/null
 blood build app.main -o ./app
 D=$(mktemp -d); trap 'rm -rf "$D"' EXIT
 export SCREENSHARE_HOST=127.0.0.1 SCREENSHARE_USER=tester SCREENSHARE_TEST_PASSWORD="stand-in password" SCREENSHARE_TEST_SECONDS=7
@@ -21,4 +22,15 @@ if grep -q "sym=7a" "$D/ok.srv"; then echo "FAIL  a key leaked after release"; b
 run wrong 6101 & run imposter 6102 & run tamper 6103 & run weak 6104 & wait
 need wrong "password wasn't accepted"; need imposter "could not prove it is your Mac"
 need tamper "damaged or tampered with"; need weak "nothing was sent"
+# Our own link, with the sender's test square on a display that has no monitor.
+H="../fast/build/Fast Screen Host.app/Contents/MacOS/host"
+head -c 32 /dev/urandom >"$D/key"; head -c 32 /dev/urandom >"$D/other"; chmod 600 "$D/key" "$D/other"
+"$H" --key "$D/key" --port 6110 --virtual 1280x800@60 --test-square --log-input --mbps 25 --seconds 22 >"$D/fast.srv" 2>&1 & sleep 3
+SCREENSHARE_TEST_PASSWORD= SCREENSHARE_FAST_PORT=6110 SCREENSHARE_FAST_TEST_KEY="$D/key" ./app >"$D/fast.cli" 2>&1 && echo "ok    fast: showed pictures" || { echo "FAIL  fast: no pictures"; bad=1; }
+SCREENSHARE_TEST_PASSWORD= SCREENSHARE_FAST_PORT=6110 SCREENSHARE_FAST_TEST_KEY="$D/other" ./app >"$D/stranger.cli" 2>&1 || true
+wait
+need fast "viewer connected"; need fast "input 1 0 x1 at 2"; need fast "input 2 0 x1"; need fast "input 3 0"; need fast "input 3 55"; need fast "input 3 12"; need fast "input 5"; need fast "released the keyboard: yes"; need fast "viewer left"
+if grep -q "input 3 6 " "$D/fast.srv"; then echo "FAIL  fast: a key leaked after release"; bad=1; else echo "ok    fast: nothing sent after release"; fi
+need stranger "didn't answer"
+[ "$(grep -c 'viewer connected' "$D/fast.srv")" = 1 ] && echo "ok    stranger: wrong key refused" || { echo "FAIL  stranger got in"; bad=1; }
 [ $bad = 0 ] && echo "all passed" || { cat "$D"/*; exit 1; }

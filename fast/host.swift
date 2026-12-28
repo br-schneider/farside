@@ -6,7 +6,14 @@ import CryptoKit
 import ScreenCaptureKit
 import VideoToolbox
 setvbuf(stdout, nil, _IOLBF, 0)
-let key = sharedKey(), port = UInt16(arg("port") ?? "60003")!, mbps = Int(arg("mbps") ?? "60")!, testing = flag("test-square"), selftest = flag("selftest")
+let home = (arg("key") as NSString?)?.deletingLastPathComponent ?? NSHomeDirectory() + "/.config/mac-screen-sharing"
+func saveSecret(_ d: Data, _ name: String) {
+    try? FileManager.default.createDirectory(atPath: home, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    guard FileManager.default.createFile(atPath: home + "/" + name, contents: d, attributes: [.posixPermissions: 0o600]) else { stop("can't write in \(home)") }
+}
+func newPairing() { let c = Pairing.make(); saveSecret(Data(c.utf8), "pairing-code"); saveSecret(Pairing.key(c)!, "key") }
+if flag("serve"), arg("key") == nil, !FileManager.default.fileExists(atPath: home + "/key") { newPairing() } // first run
+var key = sharedKey(); let port = UInt16(arg("port") ?? "60003")!, mbps = Int(arg("mbps") ?? "60")!, testing = flag("test-square"), selftest = flag("selftest")
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
 if !testing { // macOS shows its own prompts; both can be taken back in System Settings
@@ -90,7 +97,7 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
             var r = Reader(body.suffix(8)); let age = abs(Date().timeIntervalSince1970 - Double(r.u64()!))
             hellos = hellos.filter { nowMS() - $0.value < 300_000 }
             guard age < 90, hellos[body] == nil else { return } // stale or replayed
-            hellos[body] = nowMS()
+            hellos[body] = nowMS(); DispatchQueue.main.async { self.cursorSeed = -1 } // a new viewer needs the pointer again
             let me = Curve25519.KeyAgreement.PrivateKey(), reply = Hello.host(me, answering: p, key)
             guard let s = Hello.keys(me, Data(body.dropFirst().prefix(32)), p, reply, key, isHost: true) else { return }
             releaseAll()
@@ -125,6 +132,7 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
         case 27: // the viewer's screen, repeated until a picture arrives
             guard serving, let w = r.u16(), let h = r.u16(), let rate = r.u8(), (640...3840).contains(w), (400...2400).contains(h), (30...120).contains(rate) else { return }
             DispatchQueue.main.async { self.open(UInt32(w), UInt32(h), UInt32(rate)) }
+        case 29: if let id = r.u32() { DispatchQueue.main.async { if id == self.cursorID { self.cursorDone = true } } }
         case 28: DispatchQueue.main.async { self.leave("viewer left") }
         default: break
         }
@@ -142,14 +150,16 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
     let source = CGEventSource(stateID: .hidSystemState)
     func apply(_ kind: UInt8, _ a: Float, _ b: Float, _ c: UInt32) {
         if kind <= 2 { pointer = CGPoint(x: Double(min(max(a, 0), 1)), y: Double(min(max(b, 0), 1))) }
+        if flag("log-input"), kind != 0 { print("input \(kind) \(c & 0xff) x\(c >> 8) at \(Int(a * 1000)),\(Int(b * 1000))") }
         if testing { return } // the test never touches this Mac's own pointer or keys
         let r = CGDisplayBounds(display), at = CGPoint(x: r.minX + pointer.x * (r.width - 1), y: r.minY + pointer.y * (r.height - 1))
         func mouse(_ t: CGEventType, _ b: CGMouseButton) { let e = CGEvent(mouseEventSource: source, mouseType: t, mouseCursorPosition: at, mouseButton: b); if t != .mouseMoved { e?.setIntegerValueField(.mouseEventClickState, value: Int64(clicks)) }; e?.post(tap: .cghidEventTap) }
         switch kind {
-        case 0: buttons & 1 != 0 ? mouse(.leftMouseDragged, .left) : buttons & 2 != 0 ? mouse(.rightMouseDragged, .right) : mouse(.mouseMoved, .left)
+        case 0: buttons & 1 != 0 ? mouse(.leftMouseDragged, .left) : buttons & 2 != 0 ? mouse(.rightMouseDragged, .right) : buttons & 4 != 0 ? mouse(.otherMouseDragged, .center) : mouse(.mouseMoved, .left)
         case 1, 2:
-            let left = c & 0xff == 0; clicks = max(1, min(3, Int(c >> 8))); if kind == 1 { buttons |= left ? 1 : 2 } else { buttons &= left ? ~1 : ~2 }
-            mouse(kind == 1 ? (left ? .leftMouseDown : .rightMouseDown) : (left ? .leftMouseUp : .rightMouseUp), left ? .left : .right)
+            let b = min(c & 0xff, 2), bit = UInt8(1 << b); clicks = max(1, min(3, Int(c >> 8)))
+            if kind == 1 { buttons |= bit } else { buttons &= ~bit }
+            mouse([[.leftMouseUp, .rightMouseUp, .otherMouseUp], [.leftMouseDown, .rightMouseDown, .otherMouseDown]][kind == 1 ? 1 : 0][Int(b)], [.left, .right, .center][Int(b)])
         case 3, 4:
             let code = UInt16(truncatingIfNeeded: c), e = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: kind == 3)
             if kind == 3 { down.insert(code) } else { down.remove(code) }
@@ -158,7 +168,7 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
         default: break
         }
     }
-    func releaseAll() { for k in down { apply(4, 0, 0, UInt32(k)) }; if buttons & 1 != 0 { apply(2, Float(pointer.x), Float(pointer.y), 0) }; if buttons & 2 != 0 { apply(2, Float(pointer.x), Float(pointer.y), 1) } }
+    func releaseAll() { for k in down { apply(4, 0, 0, UInt32(k)) }; if buttons & 1 != 0 { apply(2, Float(pointer.x), Float(pointer.y), 0) }; if buttons & 2 != 0 { apply(2, Float(pointer.x), Float(pointer.y), 1) }; if buttons & 4 != 0 { apply(2, Float(pointer.x), Float(pointer.y), 2) } }
 
     var shape = [UInt32](), opening = false
     func open(_ w: UInt32, _ h: UInt32, _ rate: UInt32) { // main thread
@@ -178,6 +188,24 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
         if had { print(why) }
         releaseAll(); stream?.stopCapture { _ in }; stream = nil
         if serving, !shape.isEmpty { shape = []; opening = false; encodeQ.sync { lastPicture = nil }; giveBack() }
+    }
+    // The pointer isn't in the picture: the viewer draws it itself, at once, in the shape this Mac wants.
+    var cursorID: UInt32 = 0, cursorDone = true, cursorPieces: [Data] = [], cursorSeed: Int32 = -1, cursorAt = 0.0
+    let seed = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGSCurrentCursorSeed").map { unsafeBitCast($0, to: (@convention(c) () -> Int32).self) }
+    func cursorTick() { // main thread, 60 times a second
+        lock.lock(); let on = sealer != nil; lock.unlock()
+        guard on, stream != nil else { cursorSeed = -1; return }
+        let now = seed?() ?? Int32(truncatingIfNeeded: Int(nowMS() / 250))
+        if now != cursorSeed, let c = NSCursor.currentSystem {
+            cursorSeed = now
+            var box = CGRect(origin: .zero, size: c.image.size); let size = box.size
+            guard size.width > 0, size.width <= 512, size.height <= 512, let img = c.image.cgImage(forProposedRect: &box, context: nil, hints: [.ctm: AffineTransform(scale: 2)]),
+                  let png = NSBitmapImageRep(cgImage: img).representation(using: .png, properties: [:]), png.count < 250_000 else { return }
+            cursorID += 1; cursorDone = false; cursorAt = 0
+            let n = (png.count + 999) / 1000
+            cursorPieces = (0..<n).map { i in var w = Writer(); w.u8(14); w.u32(cursorID); w.u8(UInt8(i)); w.u8(UInt8(n)); for v in [c.hotSpot.x, c.hotSpot.y, size.width, size.height] { w.f32(Float(v)) }; w.d.append(png[(i * 1000)..<min((i + 1) * 1000, png.count)]); return w.d }
+        }
+        if !cursorDone, nowMS() - cursorAt > 60 { cursorAt = nowMS(); let p = cursorPieces; sendQ.async { self.paced(p) } }
     }
     func tidy() {
         lock.lock(); let gone = sealer != nil && nowMS() - heard > 5000; lock.unlock()
@@ -331,11 +359,41 @@ var square: Square?
 DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
     if testing { guard virtualDisplay != nil, let s = NSScreen.screens.first(where: { ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? UInt32) == display }) else { stop("the test needs --virtual") }; square = Square(s) }
     Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in host.tidy() }
+    if !testing { let t = Timer(timeInterval: 1.0 / 60, repeats: true) { _ in host.cursorTick() }; t.tolerance = 0.004; RunLoop.main.add(t, forMode: .common) }
     if selftest { if flag("cursor-here") { let b = CGDisplayBounds(display); CGWarpMouseCursorPosition(CGPoint(x: b.midX + b.width / 5, y: b.midY + b.height / 4)) }
         if flag("no-square") { square?.win.orderOut(nil) }
         host.pointer.y = 0.8; host.capture(); DispatchQueue.main.asyncAfter(deadline: .now() + 1) { host.toEncode = Stage() } } else { host.begin(); print("ready on port \(port)") }
 }
 if let s = arg("seconds").flatMap(Double.init) { DispatchQueue.main.asyncAfter(deadline: .now() + s) { quit() } }
+/// The only thing this app shows: a menu saying whether someone is connected, and the pairing code.
+final class Menu: NSObject, NSMenuDelegate {
+    let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength), menu = NSMenu()
+    override init() { super.init(); item.button?.image = NSImage(systemSymbolName: "display", accessibilityDescription: "Fast Screen Host"); menu.delegate = self; item.menu = menu }
+    func menuNeedsUpdate(_ m: NSMenu) {
+        m.removeAllItems()
+        func add(_ t: String, _ a: Selector?) { let i = NSMenuItem(title: t, action: a, keyEquivalent: ""); i.target = self; m.addItem(i) }
+        host.lock.lock(); let on = host.sealer != nil; host.lock.unlock()
+        add(on ? "Someone is viewing this Mac" : "Ready, nobody connected", nil)
+        if on { add("Disconnect", #selector(cut)) }
+        m.addItem(.separator())
+        if !CGPreflightScreenCaptureAccess() { add("Allow Screen Recording\u{2026}", #selector(seeing)) }
+        if !AXIsProcessTrusted() { add("Allow control of this Mac\u{2026}", #selector(acting)) }
+        if FileManager.default.fileExists(atPath: home + "/pairing-code") { add("Show pairing code\u{2026}", #selector(show)) }
+        add("New pairing code\u{2026}", #selector(renew))
+        m.addItem(.separator()); add("Quit", #selector(stopIt))
+    }
+    func say(_ title: String, _ text: String, _ buttons: [String]) -> Bool { let a = NSAlert(); a.messageText = title; a.informativeText = text; buttons.forEach { a.addButton(withTitle: $0) }; app.activate(ignoringOtherApps: true); return a.runModal() == .alertFirstButtonReturn }
+    @objc func cut() { host.leave("disconnected here") }
+    @objc func seeing() { if !CGRequestScreenCaptureAccess() { NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!) } }
+    @objc func acting() { _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary) }
+    @objc func show() { _ = say(String(decoding: FileManager.default.contents(atPath: home + "/pairing-code") ?? Data(), as: UTF8.self), "Type this on the Mac you want to connect from. Anyone who has it can see and control this Mac.", ["Done"]) }
+    @objc func renew() {
+        guard say("Make a new pairing code?", "Every Mac paired with this one stops working until you type the new code there.", ["Make New Code", "Cancel"]) else { return }
+        newPairing(); host.leave("new pairing code"); key = sharedKey(); show()
+    }
+    @objc func stopIt() { quit() }
+}
+let menu: Menu? = serving ? Menu() : nil
 signal(SIGTERM, SIG_IGN)
 let term = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
 term.setEventHandler { quit() }

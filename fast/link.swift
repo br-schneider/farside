@@ -16,6 +16,18 @@ func sharedKey() -> SymmetricKey {
     return SymmetricKey(data: d)
 }
 
+/// A pairing code is 100 random bits in 20 letters and digits, so it can't be guessed even by someone who
+/// recorded a session. Both Macs turn it into the 32-byte key. Easily confused characters are left out.
+enum Pairing {
+    static let letters = Array("ABCDEFGHJKLMNPQRSTUVWXYZ23456789")
+    static func make() -> String { var g = SystemRandomNumberGenerator(); let c = (0..<20).map { _ in letters[Int(g.next() & 31)] }; return stride(from: 0, to: 20, by: 5).map { String(c[$0..<($0 + 5)]) }.joined(separator: "-") }
+    static func key(_ typed: String) -> Data? {
+        let c = typed.uppercased().filter { !$0.isWhitespace && $0 != "-" }
+        guard c.count == 20, c.allSatisfy({ letters.contains($0) }) else { return nil }
+        return HKDF<SHA256>.deriveKey(inputKeyMaterial: SymmetricKey(data: Data(c.utf8)), salt: Data("mac-screen-sharing pairing 1".utf8), info: Data(), outputByteCount: 32).withUnsafeBytes { Data($0) }
+    }
+}
+
 struct Writer {
     var d = Data()
     mutating func u8(_ v: UInt8) { d.append(v) }
@@ -85,10 +97,11 @@ enum Hello {
 
 final class UDP {
     let fd = socket(AF_INET, SOCK_DGRAM, 0)
-    static func address(_ host: String, _ port: UInt16) -> sockaddr_in {
+    static func address(_ host: String, _ port: UInt16) -> sockaddr_in { find(host, port) ?? { stop("can't find \(host)") }() }
+    static func find(_ host: String, _ port: UInt16) -> sockaddr_in? {
         var hint = addrinfo(), list: UnsafeMutablePointer<addrinfo>?
         hint.ai_family = AF_INET; hint.ai_socktype = SOCK_DGRAM
-        guard getaddrinfo(host, String(port), &hint, &list) == 0, let l = list else { stop("can't find \(host)") }
+        guard getaddrinfo(host, String(port), &hint, &list) == 0, let l = list else { return nil }
         defer { freeaddrinfo(list) }
         return l.pointee.ai_addr.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee }
     }

@@ -17,7 +17,15 @@
 extern uint64_t blood_mac_nswindow(uint64_t) __attribute__((weak_import));
 extern uint64_t blood_ui_post_event(uint64_t, uint64_t, uint64_t, int64_t, int64_t) __attribute__((weak_import));
 
+// lib/libfast.dylib: our own sender's link, picture and all (../fast/embed.swift)
+extern int32_t fast_pair(const char *code, uint8_t *key);
+extern int32_t fast_open(void *window, const char *host, uint16_t port, const uint8_t *key, void (*cursor)(void *));
+extern int32_t fast_state(void), fast_shown(void);
+extern void fast_size(double *w, double *h), fast_input(uint8_t kind, double a, double b, uint32_t c), fast_close(void);
+
 static uint64_t host_id;
+static bool fast; // this session uses our sender rather than Apple's server
+static double fast_deadline;
 static NSWindow *win;
 static NSString *server, *port, *account;
 static bool testing;
@@ -246,6 +254,7 @@ static void send_block(uint8_t flags, NSData *block) {
     });
 }
 static void send_key(uint32_t sym, uint16_t code, uint16_t kind, bool down) {
+    if (fast) { fast_input(down ? 3 : 4, 0, 0, code); return; }
     NSMutableData *b = [NSMutableData data];
     put8(b, 0xff); put8(b, down); put32(b, sym); put32(b, elapsed()); put16(b, 0); put16(b, kind); put16(b, code);
     send_block(3, b);
@@ -312,7 +321,17 @@ static bool locate(NSEvent *e, uint16_t *x, uint16_t *y) {
     *y = (uint16_t)(s.origin.y + MIN(MAX((p.y - r.origin.y) / r.size.height, 0) * s.size.height, s.size.height - 1));
     return inside;
 }
+static int click_count = 1;
 static void send_pointer(uint16_t x, uint16_t y) {
+    if (fast) {
+        static uint8_t before;
+        double a = x / MAX(screen_px.size.width - 1, 1), b = y / MAX(screen_px.size.height - 1, 1);
+        uint8_t changed = before ^ buttons;
+        if (!changed) fast_input(0, a, b, 0);
+        for (int i = 0; i < 3; i++) if (changed >> i & 1) fast_input(buttons >> i & 1 ? 1 : 2, a, b, (uint32_t)click_count << 8 | i);
+        before = buttons;
+        return;
+    }
     NSMutableData *b = [NSMutableData dataWithLength:6];
     put32(b, elapsed()); put8(b, 0xff); put8(b, buttons); put16(b, x); put16(b, y);
     send_block(0, b);
@@ -326,6 +345,7 @@ static uint32_t phase(NSEventPhase p, bool momentum) {
 }
 static void send_scroll(NSEvent *e, uint16_t x, uint16_t y) {
     double k = e.hasPreciseScrollingDeltas ? 1 : 10;
+    if (fast) { if (e.scrollingDeltaX || e.scrollingDeltaY) fast_input(5, e.scrollingDeltaX * k, e.scrollingDeltaY * k, 0); return; }
     scroll_x += e.scrollingDeltaX * k; scroll_y += e.scrollingDeltaY * k;
     int32_t dx = (int32_t)scroll_x, dy = (int32_t)scroll_y;
     uint32_t p = phase(e.phase, false), mo = phase(e.momentumPhase, true);
@@ -398,6 +418,7 @@ static void observe(NSEvent *e) {
             if (!locate(e, &x, &y)) break; // title bar
             if (!capturing) { user_released = false; set_capture(true); }
             if (!can_send()) break;
+            click_count = (int)MAX(e.clickCount, 1);
             buttons |= e.type == NSEventTypeLeftMouseDown ? 1 : e.type == NSEventTypeRightMouseDown ? 2 : 4;
             send_pointer(x, y);
             break;
@@ -773,6 +794,57 @@ static void begin(NSString *password) {
 
 // ---- called by Blood on the main thread
 static NSUserDefaults *saved; // address and account only, never the password
+// One key per paired Mac, in a file only this account can read.
+static NSString *key_path(NSString *mac) {
+    NSCharacterSet *odd = [NSCharacterSet characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyz0123456789.-_"].invertedSet;
+    NSString *name = [[mac.lowercaseString componentsSeparatedByCharactersInSet:odd] componentsJoinedByString:@"_"];
+    return [NSHomeDirectory() stringByAppendingPathComponent:[@".config/mac-screen-sharing/keys" stringByAppendingPathComponent:[name stringByAppendingString:@".key"]]];
+}
+static NSData *key_for(NSString *mac) {
+    NSData *k = mac.length ? [NSData dataWithContentsOfFile:key_path(mac)] : nil;
+    return k.length == 32 ? k : nil;
+}
+static bool keep_key(NSString *mac, NSData *k) {
+    NSString *p = key_path(mac), *dir = p.stringByDeletingLastPathComponent;
+    [NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:@{ NSFilePosixPermissions: @0700 } error:nil];
+    return [NSFileManager.defaultManager createFileAtPath:p contents:k attributes:@{ NSFilePosixPermissions: @0600 }];
+}
+static void fast_cursor(void *c) { cursor = (__bridge_transfer NSCursor *)c; if (capturing) [cursor set]; }
+static bool begin_fast(NSData *k) {
+    const char *p = getenv("SCREENSHARE_FAST_PORT");
+    pthread_mutex_lock(&mu);
+    state = CONNECTING; problem = nil; wrong_password = false; live_at = 0; frames = taken = 0;
+    pthread_mutex_unlock(&mu);
+    set_title(@"connecting\u2026");
+    fast = fast_open((__bridge void *)win, server.UTF8String, p ? (uint16_t)atoi(p) : 60003, k.bytes, fast_cursor) != 0;
+    fast_deadline = CACurrentMediaTime() + 4;
+    return fast;
+}
+// Follows our own link. Returns why it can't be used, once, or nil.
+static NSString *watch_fast(void) {
+    static int before;
+    int now = fast_state();
+    if (now == 3) {
+        double w, h;
+        fast_size(&w, &h);
+        pthread_mutex_lock(&mu);
+        screen_px = CGRectMake(0, 0, w, h);
+        frames = taken = fast_shown();
+        if (state != LIVE) { state = LIVE; live_at = CACurrentMediaTime() - 10; }
+        pthread_mutex_unlock(&mu);
+        if (before != 3 && fast_deadline == 0) set_title(capturing ? @"press both \u2318 keys to release the keyboard" : @"click to control");
+        fast_deadline = 0;
+    } else if (before == 3) {
+        set_title(@"connection lost, trying again\u2026"); // the link keeps calling until the other Mac answers
+    }
+    before = now;
+    if (!fast_deadline || CACurrentMediaTime() < fast_deadline) return nil;
+    fast_close();
+    fast = false; before = 0;
+    pthread_mutex_lock(&mu); state = IDLE; pthread_mutex_unlock(&mu);
+    return now == 1 ? @"Fast Screen Host didn't answer on that Mac. Check that it's running there and that the pairing code is right, or log in with your account to use Apple's built-in sharing."
+                    : @"That Mac answered but sent no picture. Check that Fast Screen Host is allowed to record the screen there.";
+}
 static NSTextField *field(NSView *box, NSString *label, double y, Class kind, NSString *value) {
     NSTextField *l = [NSTextField labelWithString:label];
     l.frame = NSMakeRect(0, y + 3, 70, 18);
@@ -787,15 +859,16 @@ static bool ask(NSString *note) {
     for (;;) {
         NSAlert *a = [[NSAlert alloc] init];
         a.messageText = @"Connect to a Mac";
-        a.informativeText = [NSString stringWithFormat:@"%@Use the account you log in to that Mac with. The password is kept only while this app is open.", note ? [note stringByAppendingString:@"\n\n"] : @""];
-        NSView *box = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 310, 92)];
-        NSTextField *mac = field(box, @"Address", 66, NSTextField.class, server), *who = field(box, @"Account", 34, NSTextField.class, account);
-        NSTextField *pw = field(box, @"Password", 2, NSSecureTextField.class, @"");
-        mac.nextKeyView = who; who.nextKeyView = pw; pw.nextKeyView = mac;
+        a.informativeText = [NSString stringWithFormat:@"%@If that Mac runs Fast Screen Host, type its pairing code (once). Otherwise use the account you log in to it with. The password is kept only while this app is open.", note ? [note stringByAppendingString:@"\n\n"] : @""];
+        NSView *box = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 310, 134)];
+        NSTextField *mac = field(box, @"Address", 108, NSTextField.class, server), *who = field(box, @"Account", 34, NSTextField.class, account);
+        NSTextField *pw = field(box, @"Password", 2, NSSecureTextField.class, @""), *code = field(box, @"Pair code", 76, NSTextField.class, @"");
+        code.placeholderString = key_for(server) ? @"already paired" : @"XXXXX-XXXXX-XXXXX-XXXXX";
+        mac.nextKeyView = code; code.nextKeyView = who; who.nextKeyView = pw; pw.nextKeyView = mac;
         a.accessoryView = box;
         [a addButtonWithTitle:@"Connect"];
         [a addButtonWithTitle:@"Quit"];
-        a.window.initialFirstResponder = server.length ? pw : mac;
+        a.window.initialFirstResponder = !server.length ? mac : code;
         [NSApp activateIgnoringOtherApps:YES];
         if ([a runModal] != NSAlertFirstButtonReturn) return false;
         NSCharacterSet *blank = NSCharacterSet.whitespaceAndNewlineCharacterSet;
@@ -803,6 +876,21 @@ static bool ask(NSString *note) {
         account = [who.stringValue stringByTrimmingCharactersInSet:blank];
         NSString *secret = pw.stringValue;
         pw.stringValue = @"";
+        NSString *typed = [code.stringValue stringByTrimmingCharactersInSet:blank];
+        if (server.length && (typed.length || (!secret.length && key_for(server)))) {
+            NSData *k = key_for(server);
+            if (typed.length) {
+                uint8_t raw[32];
+                if (!fast_pair(typed.UTF8String, raw)) { note = @"That pairing code isn't complete. It has 20 letters and numbers."; continue; }
+                k = [NSData dataWithBytes:raw length:32];
+                memset_s(raw, 32, 0, 32);
+                if (!keep_key(server, k)) { note = @"The pairing couldn't be saved on this Mac."; continue; }
+            }
+            [saved setObject:server forKey:@"address"];
+            if (begin_fast(k)) return true;
+            note = @"That address couldn't be found.";
+            continue;
+        }
         if (!server.length || !account.length) { note = @"Enter the Mac's address and your account name."; continue; }
         [saved setObject:server forKey:@"address"];
         [saved setObject:account forKey:@"account"];
@@ -835,13 +923,23 @@ uint64_t ss_start(uint64_t h) {
     }];
     // The stand-in server on this Mac may be given a password this way; a real Mac never.
     const char *pw = getenv("SCREENSHARE_TEST_PASSWORD");
-    if (pw && [server isEqualToString:@"127.0.0.1"]) {
+    if (pw && *pw && [server isEqualToString:@"127.0.0.1"]) {
         testing = true;
         test_until = CACurrentMediaTime() + setting("SCREENSHARE_TEST_SECONDS", @"8").doubleValue;
         begin(@(pw));
         return 1;
     }
+    // The same for a test sender on this Mac.
+    const char *tk = getenv("SCREENSHARE_FAST_TEST_KEY");
+    if (tk && [server isEqualToString:@"127.0.0.1"]) {
+        testing = true;
+        test_until = CACurrentMediaTime() + setting("SCREENSHARE_TEST_SECONDS", @"8").doubleValue;
+        NSData *k = [NSData dataWithContentsOfFile:@(tk)];
+        return k.length == 32 && begin_fast(k);
+    }
     if (!AXIsProcessTrusted()) AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)@{ (__bridge id)kAXTrustedCheckOptionPrompt: @YES });
+    NSData *paired = key_for(server);
+    if (paired && begin_fast(paired)) return 1;
     return ask(nil) ? 1 : 0;
 }
 
@@ -850,6 +948,15 @@ uint64_t ss_tick(void) {
     static bool was_live;
     static int last_frames;
     static double last_report;
+    if (fast) {
+        NSString *no = watch_fast();
+        if (no) {
+            was_live = false;
+            set_capture(false);
+            fprintf(stderr, "ended: %s\n", no.UTF8String);
+            return !testing && ask(no) ? 1 : 0;
+        }
+    }
     pthread_mutex_lock(&mu);
     State st = state; NSString *why = problem; bool wrong = wrong_password; bool pictured = live_at != 0; int f = frames;
     if (st == FAILED) state = IDLE;
@@ -880,6 +987,7 @@ uint64_t ss_tick(void) {
 }
 uint64_t ss_stop(void) {
     set_capture(false);
+    if (fast) { usleep(30000); fast_close(); }
     pthread_mutex_lock(&mu);
     bool good = state == LIVE && frames > 0;
     fprintf(stderr, "pictures received %d, shown %d\n", frames, taken);

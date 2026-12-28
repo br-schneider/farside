@@ -16,9 +16,13 @@ A small, fast alternative to Apple's Screen Sharing app, written in [Blood](http
 - Sound, clipboard, automatic reconnect, saved passwords, resizing the remote display
 - In the one comparison so far, the app was slower than Apple's High Performance mode
 
-## In progress: a faster link (`fast/`)
+## The faster link (`fast/`)
 
-An optional sender for the Mac you are controlling, with its own capture, encoding, encrypted link and repair of lost data. It is a test program, not part of the app yet, and it needs Screen Recording and full control permission on that Mac. `AGENTS.md` has the measurements so far. In short, between one M4 Mac mini and one M5 MacBook: about 115 new pictures a second against 60 for Apple's High Performance mode, at about the same delay. With 1% of packets dropped, about 113 against 50; with 2%, about 111 against 21 (35 and 7); with 5%, about 107 against 1. One network, a couple of short runs each.
+An optional sender, Fast Screen Host, for the Mac you are controlling. It has its own capture, encoding, encrypted link and repair of lost data, and the app uses it when it's there. Build it with `./fast/build.sh`, copy `fast/build/Fast Screen Host.app` to the other Mac, start it with `--serve --bind ADDRESS`, allow Screen Recording and full control when asked, and type the pairing code from its menu bar item into the app.
+
+**It is an early prototype and nobody has reviewed its security.** Anyone with the pairing code can see and control that Mac.
+
+`AGENTS.md` has all the measurements and their limits. In short, between one M4 Mac mini and one M5 MacBook: about 115 new pictures a second against 60 for Apple's High Performance mode, at about the same delay. With 1% of packets dropped, about 113 against 50; with 2%, about 111 against 21 (35 and 7); with 5%, about 107 against 1. One network, a couple of short runs each.
 
 `bench/` holds the tools that time any screen sharing app from the outside.
 
