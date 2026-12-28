@@ -138,9 +138,16 @@ Where the time goes in the last row (medians): encode 11 ms, captured to fully r
 
 So at 1% Apple's app mostly copes: typical delay is level (Apple's is lower on a still screen), and the difference is frame rate and stalls. The collapse is a 5% result; do not describe it as ordinary Wi-Fi.
 
-Open bug seen in that run: between the two timed runs, as the test window closed and reopened, our viewer asked for about 9,600 resends in 4 seconds, and round trip rose. `bench/probe` was not timing then, so the table does not show it. Suspect a full picture repeatedly failing to arrive whole. Find it before claiming ours never stalls.
+**The same with 2% dropped** (500 pings each side lost 2.8% before and 1.0% after, sampling noise around 2%), two runs of 20 trials each:
 
-At 5%, Apple's delays are if anything flattering: a change that arrived late was sometimes counted for the next trial (hence its "best" of 1 to 6 ms). Limits: one Mac pair, one network, random rather than bursty loss, 1% and 5% only.
+| | Delay, still screen | Delay, moving screen | New pictures a second | Longest freeze |
+|---|---|---|---|---|
+| Apple, High Performance | median 50 and 75 ms | median 55 and 216 ms, p95 211 and 477 | 35 and 7 | 224 and 643 ms |
+| Ours | median 57 and 55 ms | median 49 and 50 ms, p95 58 and 59 | 113 and 110 | 32 and 36 ms |
+
+Open bug, seen in the 1% run and not in the 2% run: between the two timed runs, as the test window closed and reopened, our viewer asked for about 9,600 resends in 4 seconds, and round trip rose. `bench/probe` was not timing then, so the table does not show it. Suspect a full picture repeatedly failing to arrive whole. Find it before claiming ours never stalls.
+
+At 5%, Apple's delays are if anything flattering: a change that arrived late was sometimes counted for the next trial (hence its "best" of 1 to 6 ms). Limits: one Mac pair, one network, random rather than bursty loss.
 
 The still-screen delay is worse and more variable than the moving one, cause unknown. It is inside Apple's range.
 
@@ -201,7 +208,7 @@ The language guide is `~/.blood/default/share/skill/SKILL.md`, plus `blood guide
 Decided 2026-12-28: build our own optional sender for the remote Mac (`fast/`), and keep Apple's server as the fallback for Macs without it.
 
 1. Fix the resend burst when a lot of the screen changes under loss, then find why a still screen is slower than a moving one.
-2. Repeat the comparison with 2% real loss (`bench/badnet.sh`), and on a phone hotspot.
+2. Repeat the comparison on a phone hotspot, and with loss that comes in bursts.
 3. Try keeping mouse and keyboard on Apple's server, so the sender needs no System & App Protection Override.
 4. Move the fast viewer into the Blood app, then reconnect, sound and clipboard.
 
