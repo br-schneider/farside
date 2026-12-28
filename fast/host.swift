@@ -35,7 +35,21 @@ if let v = arg("virtual") {
 let awake = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .latencyCritical, .idleDisplaySleepDisabled], reason: "sending the screen")
 
 final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
-    let udp = UDP(), lock = NSLock(), encodeQ = DispatchQueue(label: "encode", qos: .userInteractive)
+    let udp = UDP(), lock = NSLock(), encodeQ = DispatchQueue(label: "encode", qos: .userInteractive), sendQ = DispatchQueue(label: "send", qos: .userInteractive)
+    // Everything big goes through sendQ at a speed that drops when the link overflows and climbs back when it doesn't.
+    var repaired: [UInt64: Double] = [:], newestKey: UInt32 = 0, linkRate = 240.0, credit = 48_000.0, creditAt = 0.0, waiting = 0, held = 0
+    func paced(_ all: [Data]) {
+        for p in all {
+            while true {
+                let t = nowMS(); credit = min(48_000, credit + (t - creditAt) * linkRate * 125); creditAt = t
+                if credit >= Double(p.count) { break }
+                usleep(useconds_t(max(50, (Double(p.count) - credit) / (linkRate * 125) * 1000))) // bytes over bytes per ms
+            }
+            credit -= Double(p.count); send(p)
+        }
+    }
+    /// `now` is the share lost in the last fifth of a second. Ordinary bad Wi-Fi loses a few percent; an overflowing queue loses far more.
+    func adapt(_ now: Double) { linkRate = now > 0.12 ? max(15, linkRate * 0.6) : min(240, linkRate * 1.08) }
     var peer: sockaddr_in?, sealer: Sealer?, heard = 0.0, hellos: [Data: Double] = [:]
     var session: VTCompressionSession?, stream: SCStream?, lastPicture: CVPixelBuffer?
     var frame: UInt32 = 0, sentPackets: [UInt32: [Data]] = [:], wantKey = true
@@ -74,9 +88,18 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
         case 21:
             guard let f = r.u32() else { return }
             lock.lock(); let have = sentPackets[f]; lock.unlock()
-            while let i = r.u16() { if let have, i < have.count { resent += 1; send(have[i]) } }
+            guard let have else { return }
+            var want: [Int] = []; while let i = r.u16() { if i < have.count { want.append(i) } }
+            sendQ.async {
+                let t = nowMS()
+                if self.repaired.count > 5000 { self.repaired = self.repaired.filter { t - $0.value < 15 } }
+                guard f >= self.newestKey else { return } // a later full picture replaces it
+                let again = want.filter { t - (self.repaired[UInt64(f) << 16 | UInt64($0)] ?? 0) > 15 }
+                self.paced(again.map { have[$0] }); self.resent += again.count
+                for i in again { self.repaired[UInt64(f) << 16 | UInt64(i)] = nowMS() }
+            }
         case 24: guard let t = r.u64() else { return }; var w = Writer(); w.u8(25); w.u64(t); w.u64(UInt64(nowMS() * 1000)); send(w.d)
-        case 26: if let p = r.u16() { loss = Double(min(p, 500)) / 1000 }
+        case 26: if let p = r.u16() { loss = Double(min(p, 500)) / 1000; if let now = r.u16() { sendQ.async { self.adapt(Double(now) / 1000) } } }
         case 22: lock.lock(); wantKey = true; lock.unlock(); again()
         default: break
         }
@@ -115,7 +138,7 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
     func tidy() {
         lock.lock(); let gone = sealer != nil && nowMS() - heard > 5000; if gone { sealer = nil; peer = nil }; lock.unlock()
         if gone { print("viewer gone"); releaseAll(); stream?.stopCapture { _ in }; stream = nil }
-        if count > 0 { print((flag("settle") ? "settle \(settle.text) ms, " : "") + "sent \(count) fps, capture \(toCapture.text) ms, encode \(toEncode.text) ms, \(size.text) KB, resent \(resent)" + (testing ? ", square drew \(ticks)" : "")); ticks = 0; count = 0; if selftest { toEncode = Stage(); settle = Stage() } }
+        if count > 0 { print((flag("settle") ? "settle \(settle.text) ms, " : "") + "sent \(count) fps, capture \(toCapture.text) ms, encode \(toEncode.text) ms, \(size.text) KB, resent \(resent), limit \(Int(linkRate)) Mbps, skipped \(held)" + (testing ? ", square drew \(ticks)" : "")); ticks = 0; count = 0; if selftest { toEncode = Stage(); settle = Stage() } }
     }
 
     func capture() {
@@ -160,8 +183,12 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
     func encode(_ px: CVPixelBuffer) {
         guard let session else { return }
         let t0 = nowMS()
-        lock.lock(); let k = wantKey, live = sealer != nil || selftest; wantKey = false; lock.unlock()
+        lock.lock(); let live = sealer != nil || selftest, full = Double(waiting) > linkRate * 125 * 20, k = wantKey; if !full { wantKey = false }; lock.unlock()
         guard live else { return }
+        if full { // over 20 ms is already waiting to go out: skip this picture and send a fresher one soon
+            held += 1; encodeQ.asyncAfter(deadline: .now() + .milliseconds(6)) { if self.lastPicture === px { self.encode(px) } }
+            return
+        }
         tick += 1
         if flag("settle") { CVPixelBufferLockBaseAddress(px, .readOnly); CVPixelBufferUnlockBaseAddress(px, .readOnly); settle.add(nowMS() - t0) } // wait until the picture is really drawn
         let t = nowMS()
@@ -200,15 +227,32 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
                 for (j, d) in Spare.make(part, m).enumerated() { var w = Writer(); w.u8(13); w.u32(id); w.u16(n); w.u8(isKey ? 1 : 0); w.u64(UInt64(t * 1000)); w.u16(b); w.u8(UInt8(j)); w.u16(body.d.count - (n - 1) * chunk); w.d.append(d); spares.append(w.d) }
             }
         }
-        // A whole picture sent at once can overflow the Wi-Fi's queue, so full pictures go out in small groups. Ordinary ones must not: it cost 30 fps.
-        for (i, p) in (all + spares).enumerated() { if isKey, i > 0, i % 16 == 0 { usleep(600) }; send(p) }
+        let out = all + spares, bytes = out.reduce(0) { $0 + $1.count }
+        lock.lock(); waiting += bytes; lock.unlock()
+        sendQ.async {
+            if isKey { self.newestKey = id }
+            self.paced(out)
+            self.lock.lock(); self.waiting -= bytes; self.lock.unlock()
+        }
         size.add(Double(body.d.count) / 1000); count += 1
         for wait in [6, 25, 80] { // tells the viewer what to expect if the last packets of a burst were lost
-            encodeQ.asyncAfter(deadline: .now() + .milliseconds(wait)) { if self.frame == id { var w = Writer(); w.u8(11); w.u32(id); w.u16(n); self.send(w.d) } }
+            sendQ.asyncAfter(deadline: .now() + .milliseconds(wait)) { if self.frame == id { var w = Writer(); w.u8(11); w.u32(id); w.u16(n); self.send(w.d) } }
         }
     }
 }
 let host = Host()
+/// Fills the screen with noise for half of every two seconds: the hardest thing to send, for testing.
+var flashWindow: NSWindow?, flashTimer: Timer?
+func startFlash() {
+    guard let screen = NSScreen.screens.first(where: { $0.localizedName == "Fast Screen Sharing" }) else { print("no display to flash"); return }
+    let w = 756, h = 491, noise = (0..<(w * h * 4)).map { _ in UInt8.random(in: 0...255) }
+    let image = CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue), provider: CGDataProvider(data: Data(noise) as CFData)!, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
+    let win = NSWindow(contentRect: screen.frame, styleMask: .borderless, backing: .buffered, defer: false)
+    win.isReleasedWhenClosed = false; win.ignoresMouseEvents = true; win.setFrame(screen.frame, display: false)
+    win.contentView!.wantsLayer = true; win.contentView!.layer!.contents = image; flashWindow = win
+    flashTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in win.isVisible ? win.orderOut(nil) : win.orderFrontRegardless() }
+}
+if flag("flash") { DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { startFlash() } }
 func quit() -> Never { // give the display back before leaving
     host.releaseAll(); host.stream?.stopCapture { _ in }
     square?.win.orderOut(nil); virtualDisplay = nil

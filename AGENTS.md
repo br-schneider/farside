@@ -145,7 +145,16 @@ So at 1% Apple's app mostly copes: typical delay is level (Apple's is lower on a
 | Apple, High Performance | median 50 and 75 ms | median 55 and 216 ms, p95 211 and 477 | 35 and 7 | 224 and 643 ms |
 | Ours | median 57 and 55 ms | median 49 and 50 ms, p95 58 and 59 | 113 and 110 | 32 and 36 ms |
 
-Open bug, seen in the 1% run and not in the 2% run: between the two timed runs, as the test window closed and reopened, our viewer asked for about 9,600 resends in 4 seconds, and round trip rose. `bench/probe` was not timing then, so the table does not show it. Suspect a full picture repeatedly failing to arrive whole. Find it before claiming ours never stalls.
+**Resend storms, fixed on a simulated link.** In the 1% run, between the two timed runs, our viewer asked for about 9,600 resends in 4 seconds. Cause, reproduced with `viewer --narrow` and `host --flash`: the sender always sent at up to 245 Mbps and answered resends in one burst, so on a link that could not keep up each repair caused more loss. Now everything big goes through one queue whose speed falls when over 12% is lost and climbs back after, repairs are not repeated within 15 ms, and pictures are skipped when over 20 ms is already waiting. Both ends on one Mac, noise flashing over the whole screen, 10 seconds each:
+
+| | Resends asked for, before | after | Pictures shown a second, before | after |
+|---|---|---|---|---|
+| No loss | 0 | 0 | about 118 | about 110 |
+| 5% loss | 280 | 580 | about 120 | about 111 |
+| 1% loss, 150 Mbps link | 16,230 | 2,495 | about 95 | about 108 |
+| 2% loss, 60 Mbps link | 45,811 | 4,860 | about 63 | about 72 |
+
+On the real link, no loss, one run of 20 trials: still 51 ms, moving 48 ms, 115 pictures a second, no resends, none skipped. The Apple comparisons above were run before this change. It has not been retested with real packet loss.
 
 At 5%, Apple's delays are if anything flattering: a change that arrived late was sometimes counted for the next trial (hence its "best" of 1 to 6 ms). Limits: one Mac pair, one network, random rather than bursty loss.
 
@@ -207,7 +216,7 @@ The language guide is `~/.blood/default/share/skill/SKILL.md`, plus `blood guide
 
 Decided 2026-12-28: build our own optional sender for the remote Mac (`fast/`), and keep Apple's server as the fallback for Macs without it.
 
-1. Fix the resend burst when a lot of the screen changes under loss, then find why a still screen is slower than a moving one.
+1. Retest the new link control with `bench/badnet.sh`, then find why a still screen is slower than a moving one.
 2. Repeat the comparison on a phone hotspot, and with loss that comes in bursts.
 3. Try keeping mouse and keyboard on Apple's server, so the sender needs no System & App Protection Override.
 4. Move the fast viewer into the Blood app, then reconnect, sound and clipboard.

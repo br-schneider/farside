@@ -1,12 +1,12 @@
 // A bare viewer for measuring the fast link. The real app will do this from Blood once it's proven.
-// usage: viewer HOST [--port N] [--key FILE] [--seconds N] [--lose PERCENT]
+// usage: viewer HOST [--port N] [--key FILE] [--seconds N] [--lose PERCENT] [--narrow MBPS]
 import AppKit
 import CryptoKit
 import Metal
 import QuartzCore
 import VideoToolbox
 setvbuf(stdout, nil, _IOLBF, 0)
-let key = sharedKey(), to = UDP.address(CommandLine.arguments[1], UInt16(arg("port") ?? "60003")!), lose = Double(arg("lose") ?? "0")!
+let key = sharedKey(), to = UDP.address(CommandLine.arguments[1], UInt16(arg("port") ?? "60003")!), lose = Double(arg("lose") ?? "0")!, narrow = Double(arg("narrow") ?? "0")!
 let app = NSApplication.shared
 app.setActivationPolicy(.regular)
 
@@ -18,7 +18,7 @@ final class Viewer {
     var pipe: MTLRenderPipelineState!, cache: CVMetalTextureCache?, sealer: Sealer?, hello = Data()
     var pending: [UInt32: Partial] = [:], next: UInt32 = 0, askedKey = 0.0, format: CMFormatDescription?, decoder: VTDecompressionSession?
     var unacked: [(UInt32, Data)] = [], seq: UInt32 = 0
-    var joined = 0.0, first = false, toScreen = Stage(), trips = Stage(), bestTrip = 1e9, lastTrip = 10.0, ahead = 0.0, whole = Stage(), decode = Stage(), count = 0, nacks = 0, dropped = 0, mended = 0, arrived = 0, lossTop: UInt64 = 0, loss = 0.0, picture = CGSize.zero, sameClock = false
+    var queued = 0.0, queuedAt = 0.0, joined = 0.0, first = false, toScreen = Stage(), trips = Stage(), bestTrip = 1e9, lastTrip = 10.0, ahead = 0.0, whole = Stage(), decode = Stage(), count = 0, nacks = 0, dropped = 0, mended = 0, arrived = 0, lossTop: UInt64 = 0, loss = 0.0, picture = CGSize.zero, sameClock = false
     let drawQ = DispatchQueue(label: "draw", qos: .userInteractive)
 
     init() {
@@ -59,6 +59,11 @@ final class Viewer {
         }
         guard let m = sealer?.open(p) else { return }
         if lose > 0, Double.random(in: 0..<100) < lose { dropped += 1; return }
+        if narrow > 0 { // stands in for a link that drops what doesn't fit in its queue, so bursts hurt and steady traffic doesn't
+            let t = nowMS(); queued = max(0, queued - (t - queuedAt) * narrow * 125); queuedAt = t
+            if queued + Double(p.count) > 128_000 { dropped += 1; return }
+            queued += Double(p.count)
+        }
         arrived += 1
         var r = Reader(m)
         switch r.u8() {
@@ -119,7 +124,10 @@ final class Viewer {
         // less often every time, and a tick asks for only so much in all.
         pending = pending.filter { $0.key + 100 > top && t - $0.value.born < 700 }
         var budget = 250
+        // A full picture on its way replaces everything before it, so ask for nothing older, and for no second one while it moves.
+        let coming = pending.filter { $0.value.isKey && $0.value.missing > 0 }.max { $0.key < $1.key }
         for (f, q) in pending.sorted(by: { $0.key < $1.key }) where budget > 0 && q.missing > 0 && t - q.asked > max(20, lastTrip * 1.5) * (1 + q.tries) {
+            if let c = coming, f < c.key { continue }
             if next == 0, !q.isKey { continue } // nothing else can be shown until a keyframe is whole
             let quiet = t - q.last > (q.unknown ? 6 : 15)
             guard quiet || (!q.unknown && t - q.last > 2 && f < top) || q.holeSince.map({ t - $0 > 3 }) == true else { continue }
@@ -131,13 +139,13 @@ final class Viewer {
         let stuck = next == 0 || pending.values.contains { t - $0.born > 250 }, resend = !unacked.isEmpty
         lock.unlock()
         for a in ask { send(a) }
-        if stuck, t - askedKey > max(300, lastTrip * 3) { askedKey = t; send(Data([22])) }
+        if stuck, !(coming.map { t - $0.value.last < 150 } ?? false), t - askedKey > max(300, lastTrip * 3) { askedKey = t; send(Data([22])) }
         if resend, n % 3 == 0 { flush() }
         if n % 50 == 0 { var w = Writer(); w.u8(24); w.u64(UInt64(t * 1000)); send(w.d) }
         if n % 50 == 25, let top = sealer?.newest { // loss, from the gaps in packet numbers; quick to rise, slow to fall
             let sent = Double(top - lossTop), got = Double(arrived); lossTop = top; arrived = 0
             if sent > 20 { let now = max(0, 1 - got / sent); loss = now > loss ? loss * 0.5 + now * 0.5 : loss * 0.9 + now * 0.1 }
-            var w = Writer(); w.u8(26); w.u16(Int(loss * 1000)); send(w.d)
+            var w = Writer(); w.u8(26); w.u16(Int(loss * 1000)); w.u16(Int(sent > 20 ? max(0, 1 - got / sent) * 1000 : 0)); send(w.d)
         }
         if n % 125 == 0 { send(Data([23])) }
         if n % 250 == 0 { print("shown \(count) fps, captured to all here \(whole.text) ms, round trip \(trips.text) ms, decode \(decode.text) ms, to screen \(toScreen.text) ms, rebuilt \(mended), asked again for \(nacks), dropped on purpose \(dropped)"); count = 0 }
