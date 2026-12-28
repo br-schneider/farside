@@ -39,6 +39,7 @@ struct Reader { // every read is bounds-checked; a short packet is dropped
 /// One direction pair of a running session. Sealing is locked; opening happens on one thread.
 final class Sealer {
     private let out: SymmetricKey, into: SymmetricKey, lock = NSLock()
+    var newest: UInt64 { top }
     private var sent: UInt64 = 0, top: UInt64 = 0, seen = Set<UInt64>()
     init(out: SymmetricKey, into: SymmetricKey) { self.out = out; self.into = into }
     private func nonce(_ n: UInt64) -> AES.GCM.Nonce { var w = Writer(); w.u32(0); w.u64(n); return try! AES.GCM.Nonce(data: w.d) }

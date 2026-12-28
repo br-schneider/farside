@@ -1,7 +1,8 @@
 // Runs on the remote Mac. A square that is white while the pointer is over its right half and black
 // over its left, with a 60 Hz frame counter below it while the pointer is in its lower half.
-// Reads only the pointer's position. usage: stimulus SECONDS
+// Reads only the pointer's position. usage: stimulus SECONDS [HZ]
 import AppKit
+let hz = Float(CommandLine.arguments.dropFirst(2).first ?? "60") ?? 60
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
 // On the fast sender's own display when there is one, otherwise the main screen.
@@ -27,7 +28,7 @@ let poll = Timer(timeInterval: 0.001, repeats: true) { _ in
 }
 RunLoop.main.add(poll, forMode: .common)
 final class Ticker: NSObject {
-    @objc func tick(_ l: CADisplayLink) {
+    @objc func tick() {
         guard NSEvent.mouseLocation.y < screen.midY else { return }
         count += 1
         let gray = count ^ (count >> 1) // neighbours differ in one cell, so a half-updated picture can't misread
@@ -35,8 +36,10 @@ final class Ticker: NSObject {
     }
 }
 let ticker = Ticker()
-let link = win.contentView!.displayLink(target: ticker, selector: #selector(Ticker.tick(_:)))
-link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 60, preferred: 60)
-link.add(to: .main, forMode: .common)
+// A timer, not a display link: on a Mac whose monitor runs at 60, links tick at 60 on every display.
+let clock = DispatchSource.makeTimerSource(queue: .main)
+clock.schedule(deadline: .now(), repeating: 1 / Double(hz), leeway: .microseconds(100))
+clock.setEventHandler { ticker.tick() }
+clock.resume()
 DispatchQueue.main.asyncAfter(deadline: .now() + (Double(CommandLine.arguments.dropFirst().first ?? "60") ?? 60)) { exit(0) }
 app.run()

@@ -110,7 +110,22 @@ Where the time goes in the last row (medians): encode 11 ms, captured to fully r
 
 **Keep `kVTCompressionPropertyKey_RealTime` off.** With it on, the M4's encoder goes from 13 to 23 ms a frame after 5 to 10 seconds of light work and stays there; off, it held 11 ms in every run (two 17 s runs each way, `host --selftest`). Things that did not matter: App Nap, where the pointer is, capture format, colour conversion, frame timestamps. A higher expected frame rate only delays it. Extra encoding work made it worse.
 
-Open: one session asked for about 34,000 resends with little lost, cause unknown. 120 fps over the network is not measured, because the test square draws at 60.
+**120 pictures a second and lost data** (same method, square drawing at 120, one run of 20 trials per row). The viewer throws packets away on arrival to stand in for a bad network; real loss comes in bursts and may behave differently.
+
+| | Still screen | Moving screen | New pictures a second, of 120 sent |
+|---|---|---|---|
+| No loss | median 57 ms, p95 76 | median 51 ms, p95 63 | 114 |
+| No loss, repeat | median 61 ms, p95 130 | median 47 ms, p95 56 | 116 |
+| 5% loss, resends only | median 75 ms, p95 181 | median 84 ms, p95 132 | 51 |
+| 5% loss, with spare packets | median 60 ms, p95 90 | median 49 ms, p95 62 | 110 |
+
+`fast/spare.swift` rebuilds lost packets from spares (Reed-Solomon); the sender adds them only when the viewer reports loss. Apple's app has not been tested at 120, or with loss.
+
+The still-screen delay is worse and more variable than the moving one, cause unknown. It is not a win over Apple's 57 ms.
+
+First picture after connecting: 196 to 308 ms in seven tries, no resends, after spreading a full picture's packets out. Sent in one burst it overflowed the link and caused about 1,000 resends.
+
+On a Mac with a 60 Hz monitor, `CADisplayLink` ticks at 60 even on a 120 Hz virtual display; use a timer to draw test content at 120.
 
 Lessons: ask for a resend only when later packets have passed the hole (asking after 3 ms of silence resent 30,000 packets that were merely late). Give each virtual display a random serial number: one left by a killed process lingers, and macOS refuses a second with the same serial.
 
@@ -164,8 +179,8 @@ The language guide is `~/.blood/default/share/skill/SKILL.md`, plus `blood guide
 
 Decided 2026-12-28: build our own optional sender for the remote Mac (`fast/`), and keep Apple's server as the fallback for Macs without it.
 
-1. Find the cause of the resend storm, then measure 120 fps over the network.
-2. Repeat the comparison with Apple's app, alternating the two, and add lost packets and a phone hotspot.
+1. Find why a still screen is slower than a moving one.
+2. Repeat the comparison with Apple's app, alternating the two, several runs each. Give both the same real packet loss at the network level, since `--lose` only affects our viewer.
 3. Try keeping mouse and keyboard on Apple's server, so the sender needs no System & App Protection Override.
 4. Move the fast viewer into the Blood app, then reconnect, sound and clipboard.
 

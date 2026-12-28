@@ -17,8 +17,8 @@ if [ ! -f "$K" ]; then
 fi
 A="build/Fast Screen Host.app"; mkdir -p "$A/Contents/MacOS" build/h build/v
 cp Info.plist "$A/Contents/"; cp host.swift build/h/main.swift; cp viewer.swift build/v/main.swift
-swiftc -O -swift-version 5 -suppress-warnings -import-objc-header private.h link.swift build/h/main.swift -o "$A/Contents/MacOS/host" -Xlinker -undefined -Xlinker dynamic_lookup & a=$!
-swiftc -O -swift-version 5 -suppress-warnings -import-objc-header private.h link.swift build/v/main.swift -o build/viewer & b=$!
+swiftc -O -swift-version 5 -suppress-warnings -import-objc-header private.h link.swift spare.swift build/h/main.swift -o "$A/Contents/MacOS/host" -Xlinker -undefined -Xlinker dynamic_lookup & a=$!
+swiftc -O -swift-version 5 -suppress-warnings -import-objc-header private.h link.swift spare.swift build/v/main.swift -o build/viewer & b=$!
 wait $a; wait $b
 security unlock-keychain -p "$(cat "$C/signing-password")" "$K"
 codesign --force --keychain "$K" -s "Fast Screen Host (local)" "$A"

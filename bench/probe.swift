@@ -2,7 +2,7 @@
 // long the stimulus on the remote Mac takes to change on this screen, using macOS screen capture.
 // It knows nothing about the app, so every app is scored the same way. Never types.
 // It clicks once in the middle so the app takes the pointer; run.sh first makes sure the square is there
-// to receive it. usage: probe PID [TRIALS]
+// to receive it. usage: probe PID [TRIALS] [HZ]
 import AppKit
 import ScreenCaptureKit
 let pid = pid_t(CommandLine.arguments[1])!, trials = Int(CommandLine.arguments.dropFirst(2).first ?? "50")!
@@ -119,6 +119,6 @@ let run = locked { eye.seen }
 var times: [Double] = [], was: [Bool] = []
 for (t, v) in run { let c = Array(v.dropFirst()); if c != was { times.append(t); was = c } }
 let gaps = zip(times.dropFirst(), times).map { $0 - $1 }
-if gaps.count > 1 { say(String(format: "motion: %.1f new pictures a second of 60 sent   typical gap %.1f ms   p95 %.1f   longest %.1f", Double(gaps.count) / (times.last! - times[0]) * 1000, pick(gaps, 0.5), pick(gaps, 0.95), gaps.max()!)) } else { say("motion: no counter seen") }
+if gaps.count > 1 { say(String(format: "motion: %.1f new pictures a second of %@ sent   typical gap %.1f ms   p95 %.1f   longest %.1f", Double(gaps.count) / (times.last! - times[0]) * 1000, CommandLine.arguments.dropFirst(3).first ?? "60", pick(gaps, 0.5), pick(gaps, 0.95), gaps.max()!)) } else { say("motion: no counter seen") }
 try await stream.stopCapture()
 CGWarpMouseCursorPosition(home)

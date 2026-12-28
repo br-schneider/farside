@@ -40,8 +40,8 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
     var session: VTCompressionSession?, stream: SCStream?, lastPicture: CVPixelBuffer?
     var frame: UInt32 = 0, sentPackets: [UInt32: [Data]] = [:], wantKey = true
     var applied: UInt32 = 0, down = Set<UInt16>(), buttons: UInt8 = 0
-    var pointer = CGPoint(x: 0.5, y: 0.5)
-    var tick = 0, settle = Stage(), toCapture = Stage(), toEncode = Stage(), size = Stage(), count = 0, resent = 0
+    var pointer = CGPoint(x: 0.5, y: flag("move") ? 0.8 : 0.5)
+    var loss = 0.0, tick = 0, settle = Stage(), toCapture = Stage(), toEncode = Stage(), size = Stage(), count = 0, resent = 0
 
     func begin() {
         udp.bind(UDP.address(arg("bind") ?? "127.0.0.1", port))
@@ -59,7 +59,7 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
             let me = Curve25519.KeyAgreement.PrivateKey(), reply = Hello.host(me, answering: p, key)
             guard let s = Hello.keys(me, Data(body.dropFirst().prefix(32)), p, reply, key, isHost: true) else { return }
             releaseAll()
-            lock.lock(); peer = from; sealer = s; heard = nowMS(); wantKey = true; applied = 0; sentPackets = [:]; lock.unlock()
+            lock.lock(); peer = from; sealer = s; heard = nowMS(); wantKey = true; applied = 0; sentPackets = [:]; loss = 0; lock.unlock()
             udp.send(reply, from)
             print("viewer connected")
             DispatchQueue.main.async { self.stream == nil ? self.capture() : self.again() }
@@ -76,6 +76,7 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
             lock.lock(); let have = sentPackets[f]; lock.unlock()
             while let i = r.u16() { if let have, i < have.count { resent += 1; send(have[i]) } }
         case 24: guard let t = r.u64() else { return }; var w = Writer(); w.u8(25); w.u64(t); w.u64(UInt64(nowMS() * 1000)); send(w.d)
+        case 26: if let p = r.u16() { loss = Double(min(p, 500)) / 1000 }
         case 22: lock.lock(); wantKey = true; lock.unlock(); again()
         default: break
         }
@@ -181,7 +182,7 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
             for i in 0..<n { var p: UnsafePointer<UInt8>?, z = 0; CMVideoFormatDescriptionGetHEVCParameterSetAtIndex(f, parameterSetIndex: i, parameterSetPointerOut: &p, parameterSetSizeOut: &z, parameterSetCountOut: nil, nalUnitHeaderLengthOut: nil); body.u16(z); body.d.append(p!, count: z) }
         } else { body.u8(0) }
         body.d.append((try? block.dataBytes()) ?? Data())
-        let chunk = 1150, n = (body.d.count + chunk - 1) / chunk
+        let chunk = Spare.chunk, n = (body.d.count + chunk - 1) / chunk
         lock.lock(); frame += 1; let id = frame; lock.unlock()
         var all: [Data] = []; all.reserveCapacity(n)
         for i in 0..<n {
@@ -190,7 +191,17 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
             all.append(w.d)
         }
         lock.lock(); sentPackets[id] = all; if id > 120 { sentPackets[id - 120] = nil }; lock.unlock()
-        for p in all { send(p) }
+        // Spares follow the loss the viewer reports: about three times it, plus a little. None on a clean link.
+        var spares: [Data] = []
+        if loss > 0.002 {
+            for b in stride(from: 0, to: n, by: Spare.block) {
+                let part = (b..<min(b + Spare.block, n)).map { Data(body.d[($0 * chunk)..<min(($0 + 1) * chunk, body.d.count)]) }
+                let m = min(32, Int((Double(part.count) * loss * 3).rounded(.up)) + 1)
+                for (j, d) in Spare.make(part, m).enumerated() { var w = Writer(); w.u8(13); w.u32(id); w.u16(n); w.u8(isKey ? 1 : 0); w.u64(UInt64(t * 1000)); w.u16(b); w.u8(UInt8(j)); w.u16(body.d.count - (n - 1) * chunk); w.d.append(d); spares.append(w.d) }
+            }
+        }
+        // A whole picture sent at once can overflow the Wi-Fi's queue, so full pictures go out in small groups. Ordinary ones must not: it cost 30 fps.
+        for (i, p) in (all + spares).enumerated() { if isKey, i > 0, i % 16 == 0 { usleep(600) }; send(p) }
         size.add(Double(body.d.count) / 1000); count += 1
         for wait in [6, 25, 80] { // tells the viewer what to expect if the last packets of a burst were lost
             encodeQ.asyncAfter(deadline: .now() + .milliseconds(wait)) { if self.frame == id { var w = Writer(); w.u8(11); w.u32(id); w.u16(n); self.send(w.d) } }
@@ -208,7 +219,7 @@ func quit() -> Never { // give the display back before leaving
 // The same square as bench/stimulus, on the virtual display, driven by the input the viewer sends.
 var ticks = 0
 final class Square: NSObject {
-    let win: NSWindow, patch = CALayer(); var bits: [CALayer] = [], white: Bool?, n = 0, link: CADisplayLink?
+    let win: NSWindow, patch = CALayer(); var bits: [CALayer] = [], white: Bool?, n = 0, ticker: DispatchSourceTimer?
     init(_ screen: NSScreen) {
         let f = screen.frame, side = min(f.width, f.height) * 0.5
         win = NSWindow(contentRect: NSRect(x: f.midX - side / 2, y: f.midY - side / 2, width: side, height: side), styleMask: .borderless, backing: .buffered, defer: false)
@@ -219,7 +230,8 @@ final class Square: NSObject {
         for i in 0..<8 { let l = CALayer(); l.frame = CGRect(x: side * CGFloat(i) / 8, y: 0, width: side / 8, height: side * 0.25); l.backgroundColor = .black; root.addSublayer(l); bits.append(l) }
         win.orderFrontRegardless()
         RunLoop.main.add(Timer(timeInterval: 0.001, repeats: true) { _ in let on = host.pointer.x > 0.5; if on != self.white { self.white = on; self.show { self.patch.backgroundColor = on ? .white : .black } } }, forMode: .common)
-        link = win.contentView!.displayLink(target: self, selector: #selector(tick)); link!.preferredFrameRateRange = CAFrameRateRange(minimum: Float(hz), maximum: Float(hz), preferred: Float(hz)); link!.add(to: .main, forMode: .common)
+// A timer, not a display link: on a Mac whose monitor runs at 60, links tick at 60 even here.
+        ticker = DispatchSource.makeTimerSource(queue: .main); ticker!.schedule(deadline: .now(), repeating: 1 / Double(hz), leeway: .microseconds(100)); ticker!.setEventHandler { self.tick() }; ticker!.resume()
     }
     func show(_ f: () -> Void) { CATransaction.begin(); CATransaction.setDisableActions(true); f(); CATransaction.commit(); CATransaction.flush() }
     @objc func tick() { guard host.pointer.y > 0.5 else { return }; n += 1; ticks += 1; let g = n ^ (n >> 1); show { for i in 0..<8 { bits[i].backgroundColor = g >> i & 1 == 1 ? .white : .black } } }
