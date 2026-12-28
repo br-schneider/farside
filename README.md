@@ -18,7 +18,7 @@ A small, fast alternative to Apple's Screen Sharing app, written in [Blood](http
 
 ## In progress: a faster link (`fast/`)
 
-An optional sender for the Mac you are controlling, with its own capture, encoding, encrypted link and repair of lost data. It is a test program, not part of the app yet, and it needs Screen Recording and full control permission on that Mac. `AGENTS.md` has the measurements so far. In short, between one M4 Mac mini and one M5 MacBook: about 115 new pictures a second against 60 for Apple's High Performance mode, at about the same delay. With 5% of packets dropped, about 107 against 1. One network, a couple of short runs each.
+An optional sender for the Mac you are controlling, with its own capture, encoding, encrypted link and repair of lost data. It is a test program, not part of the app yet, and it needs Screen Recording and full control permission on that Mac. `AGENTS.md` has the measurements so far. In short, between one M4 Mac mini and one M5 MacBook: about 115 new pictures a second against 60 for Apple's High Performance mode, at about the same delay. With 1% of packets dropped, about 113 against 50. With 5% dropped, about 107 against 1. One network, a couple of short runs each.
 
 `bench/` holds the tools that time any screen sharing app from the outside.
 
