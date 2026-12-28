@@ -1,0 +1,25 @@
+#!/bin/sh
+# Builds build/viewer and "build/Fast Screen Host.app", signed with a key made on this Mac. A steady
+# signature is what lets the other Mac remember its permissions between builds.
+set -eu
+cd "$(dirname "$0")"
+C="$HOME/.config/mac-screen-sharing"; K="$C/signing.keychain-db"
+mkdir -p "$C" build; chmod 700 "$C"
+if [ ! -f "$K" ]; then
+  umask 077; T=$(mktemp -d); openssl rand -hex 24 > "$C/signing-password"; P=$(cat "$C/signing-password")
+  /usr/bin/openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj "/CN=Fast Screen Host (local)" -keyout "$T/k" -out "$T/c" \
+    -addext "keyUsage=critical,digitalSignature" -addext "extendedKeyUsage=critical,codeSigning" 2>/dev/null
+  /usr/bin/openssl pkcs12 -export -inkey "$T/k" -in "$T/c" -out "$T/p" -passout "pass:$P"
+  security create-keychain -p "$P" "$K"; security unlock-keychain -p "$P" "$K"
+  security import "$T/p" -k "$K" -f pkcs12 -P "$P" -T /usr/bin/codesign >/dev/null
+  security set-key-partition-list -S apple-tool:,apple: -s -k "$P" "$K" >/dev/null 2>&1
+  rm -rf "$T"; umask 022
+fi
+A="build/Fast Screen Host.app"; mkdir -p "$A/Contents/MacOS" build/h build/v
+cp Info.plist "$A/Contents/"; cp host.swift build/h/main.swift; cp viewer.swift build/v/main.swift
+swiftc -O -swift-version 5 -suppress-warnings -import-objc-header private.h link.swift build/h/main.swift -o "$A/Contents/MacOS/host" -Xlinker -undefined -Xlinker dynamic_lookup & a=$!
+swiftc -O -swift-version 5 -suppress-warnings -import-objc-header private.h link.swift build/v/main.swift -o build/viewer & b=$!
+wait $a; wait $b
+security unlock-keychain -p "$(cat "$C/signing-password")" "$K"
+codesign --force --keychain "$K" -s "Fast Screen Host (local)" "$A"
+codesign --verify --strict "$A" && codesign -d -r- "$A" 2>&1 | grep designated

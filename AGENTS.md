@@ -62,6 +62,62 @@ Ignore `gaps_over_25ms` on a 120 Hz display: a frame one refresh late is exactly
 
 Capture is two calls, with no change to Blood: swap `NSApp.mainMenu` for an empty menu, and call `PushSymbolicHotKeyMode(kHIHotKeyModeAllDisabled)`. Undo both to release. macOS restores its own shortcuts whenever the app is not in front. The second call needs Accessibility permission and does nothing, silently, without it. The test inherited that from the terminal; the real app must ask for its own. Key presses were synthetic. Not tested: a physical keyboard, Mission Control keys, screenshots, and media keys. The way out is pressing both ⌘ keys together.
 
+### Delay on a real session, 2026-12-28
+
+`bench/run.sh SSH_HOST PID` scores any screen sharing window from the outside: it moves the pointer and times the change on this screen through macOS screen capture. The capture adds the same small delay to every app, so compare results with each other only. M4 mini at 5120x2880 to M5 MacBook, Tailscale on a home network, 8 ms ping.
+
+| | `app/`, Standard mode | Apple's Screen Sharing, High Performance (3840x2160 virtual display) |
+|---|---|---|
+| Pointer to picture, still screen | median 82 ms, best 59, p95 172 | median 57 ms, best 48, p95 64 |
+| Pointer to picture, moving screen | median 83 ms, best 71, p95 98 | median 57 ms, best 47, p95 64 |
+| New pictures a second, of 60 sent | 58.3, longest gap 41 ms | 58.7, longest gap 34 ms |
+
+One run of 40 trials each, with only a 720 pt square changing. Full-screen motion is not measured.
+
+### Our own sender (`fast/`), both ends on the M5 MacBook, 2026-12-28
+
+`fast/host.swift` captures, encodes (HEVC 4:4:4) and sends over an encrypted UDP link (`link.swift`) that resends lost packets; `fast/viewer.swift` is a bare viewer. `fast/build.sh` builds and signs both. Tested with a 3024x1964 120 Hz virtual display and the sender's own test square. **There is no network in these numbers, and the test square skips real input injection, so they are not comparable with the table above.**
+
+| | No loss | 5% of packets dropped |
+|---|---|---|
+| Delay, still screen | median 41 ms, p95 55 | median 56 ms, p95 81 |
+| Delay, moving screen | median 36 ms, p95 44 | median 55 ms, p95 74 |
+| Pictures shown a second | 74 to 85 | about 76 |
+
+A wrong key is refused by both ends. One run each.
+
+Over the real network (M4 mini to M5 MacBook, Tailscale), still using the sender's own test square, while an Apple High Performance session was open on the same mini:
+
+| Bitrate target | Delay, still screen | Delay, moving screen | Pictures a second, of 60 sent |
+|---|---|---|---|
+| 60 Mbps | median 65 ms, p95 73 | median 62 ms, p95 74 | 58.9 |
+| 25 Mbps | median 56 ms, p95 66 | median 55 ms, p95 64 | 59.1 |
+
+Those runs were a tie with Apple's 57 ms.
+
+**Fair comparison** (`bench/run.sh`, real input injection, the same separate square app, no Apple session open, 25 Mbps, 3024x1964 virtual display). One run of 40 trials per row:
+
+| Sender and viewer | Still screen | Moving screen |
+|---|---|---|
+| Apple, High Performance | median 57 ms, p95 64 | median 57 ms, p95 64 |
+| Ours, real-time encoder mode on | median 64 ms, p95 75 | median 70 ms, p95 76 |
+| Ours, off | median 58 ms, p95 68 | median 54 ms, p95 65 |
+| Ours, off, and off in the decoder too | median 52 ms, p95 63 | median 53 ms, p95 60 |
+
+The last row leads by 4 to 5 ms in one run on one network, and runs vary by a few ms, so repeat it, alternating the two apps, before claiming it anywhere. Resolutions differ too: Apple sent 3840x2160.
+
+Where the time goes in the last row (medians): encode 11 ms, captured to fully received 20 ms, decode 9 ms, decoded to screen 5 ms. The rest is input reaching the mini and the mini drawing.
+
+**Keep `kVTCompressionPropertyKey_RealTime` off.** With it on, the M4's encoder goes from 13 to 23 ms a frame after 5 to 10 seconds of light work and stays there; off, it held 11 ms in every run (two 17 s runs each way, `host --selftest`). Things that did not matter: App Nap, where the pointer is, capture format, colour conversion, frame timestamps. A higher expected frame rate only delays it. Extra encoding work made it worse.
+
+Open: one session asked for about 34,000 resends with little lost, cause unknown. 120 fps over the network is not measured, because the test square draws at 60.
+
+Lessons: ask for a resend only when later packets have passed the hole (asking after 3 ms of silence resent 30,000 packets that were merely late). Give each virtual display a random serial number: one left by a killed process lingers, and macOS refuses a second with the same serial.
+
+### The M4's encoder alone (`bench/encoder.swift`), 2026-12-28
+
+At 3024x1964, HEVC 4:4:4, real-time, no frame reordering, synthetic scrolling text: median 8.2 ms at 60 fps (p95 16.8) and 8.0 ms at 120 fps (p95 21.5), nothing dropped. VideoToolbox's low-latency rate control was slower (17 ms at 60 fps) and could not keep up with 120. Capture, network, decode and display are not included.
+
 ### Not covered yet
 
 What the playback test does not cover: network video, packet loss, mouse and scroll input, resizing, full screen, or a session longer than 10 seconds. The key presses were posted inside the process, not typed.
@@ -106,8 +162,12 @@ The language guide is `~/.blood/default/share/skill/SKILL.md`, plus `blood guide
 
 ## Next steps
 
-1. High Performance video over UDP, with the display sized to the laptop, then reconnect, sound and clipboard.
-2. Compare with Apple's app side by side, at home and on a phone hotspot.
+Decided 2026-12-28: build our own optional sender for the remote Mac (`fast/`), and keep Apple's server as the fallback for Macs without it.
+
+1. Find the cause of the resend storm, then measure 120 fps over the network.
+2. Repeat the comparison with Apple's app, alternating the two, and add lost packets and a phone hotspot.
+3. Try keeping mouse and keyboard on Apple's server, so the sender needs no System & App Protection Override.
+4. Move the fast viewer into the Blood app, then reconnect, sound and clipboard.
 
 ## Protocol references
 

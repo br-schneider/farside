@@ -14,7 +14,13 @@ A small, fast alternative to Apple's Screen Sharing app, written in [Blood](http
 
 - High Performance (60 fps) video. It uses the slower Standard mode, so video and fast scrolling feel heavier
 - Sound, clipboard, automatic reconnect, saved passwords, resizing the remote display
-- It has not been compared with Apple's app for speed
+- In the one comparison so far, the app was slower than Apple's High Performance mode
+
+## In progress: a faster link (`fast/`)
+
+An optional sender for the Mac you are controlling, with its own capture, encoding, encrypted link and repair of lost data. It is a test program, not part of the app yet, and it needs Screen Recording and full control permission on that Mac. `AGENTS.md` has the measurements so far. They are single runs on one network, so treat them as promising, not proven.
+
+`bench/` holds the tools that time any screen sharing app from the outside.
 
 ## Build and run
 

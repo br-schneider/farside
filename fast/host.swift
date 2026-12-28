@@ -1,0 +1,240 @@
+// Runs on the Mac being controlled: capture, encode, send, and repair what gets lost.
+// usage: host [--port N] [--bind ADDR] [--key FILE] [--virtual WxH@HZ] [--mbps N] [--test-square]
+import AppKit
+import CryptoKit
+import ScreenCaptureKit
+import VideoToolbox
+setvbuf(stdout, nil, _IOLBF, 0)
+let key = sharedKey(), port = UInt16(arg("port") ?? "60003")!, mbps = Int(arg("mbps") ?? "60")!, testing = flag("test-square"), selftest = flag("selftest")
+let app = NSApplication.shared
+app.setActivationPolicy(.accessory)
+if !testing { // macOS shows its own prompts; both can be taken back in System Settings
+    let see = CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess()
+    let act = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
+    print("screen recording: \(see ? "allowed" : "NOT ALLOWED YET"), control: \(act ? "allowed" : "NOT ALLOWED YET")")
+}
+
+var virtualDisplay: CGVirtualDisplay?
+var display = CGMainDisplayID(), hz = 60
+if let v = arg("virtual") {
+    let n = v.split(whereSeparator: { "x@".contains($0) }).map { UInt32($0)! } // points; drawn at 2x
+    hz = Int(n[2])
+    let d = CGVirtualDisplayDescriptor()
+    d.name = "Fast Screen Sharing"; d.maxPixelsWide = n[0] * 2; d.maxPixelsHigh = n[1] * 2
+    d.sizeInMillimeters = CGSize(width: 300, height: 195); d.productID = 0x5353; d.vendorID = 0x5353; d.serialNum = UInt32.random(in: 1...0x7fffffff); d.queue = .main
+    let s = CGVirtualDisplaySettings()
+    s.hiDPI = 1; s.modes = [CGVirtualDisplayMode(width: n[0], height: n[1], refreshRate: Double(n[2]))!]
+    // A display outlives its process for a while if that was killed, and its serial number stays taken.
+    var ready: CGVirtualDisplay?
+    for _ in 0..<40 where ready == nil { if let v = CGVirtualDisplay(descriptor: d), v.displayID != 0, v.apply(s) { ready = v } else { usleep(250_000) } }
+    guard let made = ready else { stop("macOS refused the virtual display") }
+    virtualDisplay = made; display = made.displayID
+}
+
+// Without this macOS treats the sender as an idle background app and slows it down.
+let awake = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .latencyCritical, .idleDisplaySleepDisabled], reason: "sending the screen")
+
+final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
+    let udp = UDP(), lock = NSLock(), encodeQ = DispatchQueue(label: "encode", qos: .userInteractive)
+    var peer: sockaddr_in?, sealer: Sealer?, heard = 0.0, hellos: [Data: Double] = [:]
+    var session: VTCompressionSession?, stream: SCStream?, lastPicture: CVPixelBuffer?
+    var frame: UInt32 = 0, sentPackets: [UInt32: [Data]] = [:], wantKey = true
+    var applied: UInt32 = 0, down = Set<UInt16>(), buttons: UInt8 = 0
+    var pointer = CGPoint(x: 0.5, y: 0.5)
+    var tick = 0, settle = Stage(), toCapture = Stage(), toEncode = Stage(), size = Stage(), count = 0, resent = 0
+
+    func begin() {
+        udp.bind(UDP.address(arg("bind") ?? "127.0.0.1", port))
+        Thread { while true { if let (p, from) = self.udp.receive() { autoreleasepool { self.got(p, from) } } } }.start()
+    }
+    func send(_ m: Data) { lock.lock(); let s = sealer, p = peer; lock.unlock(); if let s, let p { udp.send(s.seal(m), p) } }
+
+    func got(_ p: Data, _ from: sockaddr_in) {
+        if p.first == 1 {
+            guard p.count == 73, let body = Hello.check(p, key) else { return }
+            var r = Reader(body.suffix(8)); let age = abs(Date().timeIntervalSince1970 - Double(r.u64()!))
+            hellos = hellos.filter { nowMS() - $0.value < 300_000 }
+            guard age < 90, hellos[body] == nil else { return } // stale or replayed
+            hellos[body] = nowMS()
+            let me = Curve25519.KeyAgreement.PrivateKey(), reply = Hello.host(me, answering: p, key)
+            guard let s = Hello.keys(me, Data(body.dropFirst().prefix(32)), p, reply, key, isHost: true) else { return }
+            releaseAll()
+            lock.lock(); peer = from; sealer = s; heard = nowMS(); wantKey = true; applied = 0; sentPackets = [:]; lock.unlock()
+            udp.send(reply, from)
+            print("viewer connected")
+            DispatchQueue.main.async { self.stream == nil ? self.capture() : self.again() }
+            return
+        }
+        lock.lock(); let s = sealer; lock.unlock()
+        guard let m = s?.open(p) else { return }
+        lock.lock(); heard = nowMS(); peer = from; lock.unlock()
+        var r = Reader(m)
+        switch r.u8() {
+        case 20: input(&r)
+        case 21:
+            guard let f = r.u32() else { return }
+            lock.lock(); let have = sentPackets[f]; lock.unlock()
+            while let i = r.u16() { if let have, i < have.count { resent += 1; send(have[i]) } }
+        case 24: guard let t = r.u64() else { return }; var w = Writer(); w.u8(25); w.u64(t); w.u64(UInt64(nowMS() * 1000)); send(w.d)
+        case 22: lock.lock(); wantKey = true; lock.unlock(); again()
+        default: break
+        }
+    }
+
+    // Unacknowledged input is repeated in every packet, so one lost packet never loses a key.
+    func input(_ r: inout Reader) {
+        while let n = r.u32(), let kind = r.u8(), let a = r.f32(), let b = r.f32(), let c = r.u32() {
+            guard n > applied else { continue }
+            applied = n
+            if a.isFinite, b.isFinite { apply(kind, a, b, c) }
+        }
+        var w = Writer(); w.u8(12); w.u32(applied); send(w.d)
+    }
+    let source = CGEventSource(stateID: .hidSystemState)
+    func apply(_ kind: UInt8, _ a: Float, _ b: Float, _ c: UInt32) {
+        if kind <= 2 { pointer = CGPoint(x: Double(min(max(a, 0), 1)), y: Double(min(max(b, 0), 1))) }
+        if testing { return } // the test never touches this Mac's own pointer or keys
+        let r = CGDisplayBounds(display), at = CGPoint(x: r.minX + pointer.x * (r.width - 1), y: r.minY + pointer.y * (r.height - 1))
+        func mouse(_ t: CGEventType, _ b: CGMouseButton) { CGEvent(mouseEventSource: source, mouseType: t, mouseCursorPosition: at, mouseButton: b)?.post(tap: .cghidEventTap) }
+        switch kind {
+        case 0: buttons & 1 != 0 ? mouse(.leftMouseDragged, .left) : buttons & 2 != 0 ? mouse(.rightMouseDragged, .right) : mouse(.mouseMoved, .left)
+        case 1, 2:
+            let left = c == 0; if kind == 1 { buttons |= left ? 1 : 2 } else { buttons &= left ? ~1 : ~2 }
+            mouse(kind == 1 ? (left ? .leftMouseDown : .rightMouseDown) : (left ? .leftMouseUp : .rightMouseUp), left ? .left : .right)
+        case 3, 4:
+            let code = UInt16(truncatingIfNeeded: c), e = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: kind == 3)
+            if kind == 3 { down.insert(code) } else { down.remove(code) }
+            e?.post(tap: .cghidEventTap)
+        case 5: CGEvent(scrollWheelEvent2Source: source, units: .pixel, wheelCount: 2, wheel1: Int32(max(-4000, min(4000, b))), wheel2: Int32(max(-4000, min(4000, a))), wheel3: 0)?.post(tap: .cghidEventTap)
+        default: break
+        }
+    }
+    func releaseAll() { for k in down { apply(4, 0, 0, UInt32(k)) }; if buttons & 1 != 0 { apply(2, Float(pointer.x), Float(pointer.y), 0) }; if buttons & 2 != 0 { apply(2, Float(pointer.x), Float(pointer.y), 1) } }
+
+    func tidy() {
+        lock.lock(); let gone = sealer != nil && nowMS() - heard > 5000; if gone { sealer = nil; peer = nil }; lock.unlock()
+        if gone { print("viewer gone"); releaseAll(); stream?.stopCapture { _ in }; stream = nil }
+        if count > 0 { print((flag("settle") ? "settle \(settle.text) ms, " : "") + "sent \(count) fps, capture \(toCapture.text) ms, encode \(toEncode.text) ms, \(size.text) KB, resent \(resent)" + (testing ? ", square drew \(ticks)" : "")); ticks = 0; count = 0; if selftest { toEncode = Stage(); settle = Stage() } }
+    }
+
+    func capture() {
+        SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: false) { content, err in
+            guard let d = content?.displays.first(where: { $0.displayID == display }) else { print("can't capture the screen: \(err?.localizedDescription ?? "display not listed")"); return }
+            let mode = CGDisplayCopyDisplayMode(display)!, c = SCStreamConfiguration()
+            c.width = mode.pixelWidth; c.height = mode.pixelHeight; c.pixelFormat = ["420": kCVPixelFormatType_420YpCbCr8BiPlanarFullRange, "xf44": kCVPixelFormatType_444YpCbCr10BiPlanarFullRange][arg("format") ?? ""] ?? kCVPixelFormatType_32BGRA
+            c.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(hz * 2)); c.queueDepth = 4; c.showsCursor = false
+            if !flag("native-color") { c.colorSpaceName = CGColorSpace.sRGB }
+            print("display \(c.width)x\(c.height) at \(mode.refreshRate) Hz")
+            self.encoder(c.width, c.height)
+            let s = SCStream(filter: SCContentFilter(display: d, excludingWindows: []), configuration: c, delegate: self)
+            try? s.addStreamOutput(self, type: .screen, sampleHandlerQueue: self.encodeQ)
+            s.startCapture { e in if let e { print("capture failed: \(e.localizedDescription)") } }
+            DispatchQueue.main.async { self.stream = s }
+        }
+    }
+    func stream(_ s: SCStream, didStopWithError e: Error) { print("capture stopped: \(e.localizedDescription)"); DispatchQueue.main.async { self.stream = nil } }
+    func encoder(_ w: Int, _ h: Int) {
+        var s: VTCompressionSession?
+        let st = VTCompressionSessionCreate(allocator: nil, width: Int32(w), height: Int32(h), codecType: kCMVideoCodecType_HEVC, encoderSpecification: [kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: true] as CFDictionary, imageBufferAttributes: nil, compressedDataAllocator: nil, outputCallback: nil, refcon: nil, compressionSessionOut: &s)
+        guard st == 0, let s else { stop("no hardware encoder (\(st))") }
+        // Real-time mode is off on purpose. With it on, an M4's encoder goes from 13 to 23 ms a frame after
+        // 5 to 10 seconds of light work and stays there; with it off it held 11 ms in every run.
+        for (k, v) in [(kVTCompressionPropertyKey_RealTime, flag("realtime")), (kVTCompressionPropertyKey_AllowFrameReordering, false), (kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality, true),
+                       (kVTCompressionPropertyKey_ExpectedFrameRate, Int(arg("expect") ?? "") ?? hz), (kVTCompressionPropertyKey_AverageBitRate, mbps * 1_000_000), (kVTCompressionPropertyKey_MaxKeyFrameInterval, 1_000_000),
+                       (kVTCompressionPropertyKey_ProfileLevel, "HEVC_Main444_AutoLevel")] as [(CFString, Any)] {
+            let r = VTSessionSetProperty(s, key: k, value: v as CFTypeRef); if r != 0 { print("encoder refused \(k): \(r)") }
+        }
+        VTCompressionSessionPrepareToEncodeFrames(s); session = s
+    }
+    func stream(_ s: SCStream, didOutputSampleBuffer b: CMSampleBuffer, of type: SCStreamOutputType) {
+        guard let info = (CMSampleBufferGetSampleAttachmentsArray(b, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]])?.first,
+              info[.status] as? Int == SCFrameStatus.complete.rawValue, let px = b.imageBuffer else { return }
+        var tb = mach_timebase_info_data_t(); mach_timebase_info(&tb)
+        let shown = Double(info[.displayTime] as? UInt64 ?? mach_absolute_time()) * Double(tb.numer) / Double(tb.denom) / 1e6
+        toCapture.add(nowMS() - shown)
+        lastPicture = px
+        encode(px)
+    }
+    func again() { encodeQ.async { if let p = self.lastPicture { self.encode(p) } } } // a still screen sends no new pictures by itself
+    func encode(_ px: CVPixelBuffer) {
+        guard let session else { return }
+        let t0 = nowMS()
+        lock.lock(); let k = wantKey, live = sealer != nil || selftest; wantKey = false; lock.unlock()
+        guard live else { return }
+        tick += 1
+        if flag("settle") { CVPixelBufferLockBaseAddress(px, .readOnly); CVPixelBufferUnlockBaseAddress(px, .readOnly); settle.add(nowMS() - t0) } // wait until the picture is really drawn
+        let t = nowMS()
+        VTCompressionSessionEncodeFrame(session, imageBuffer: px, presentationTimeStamp: flag("even-times") ? CMTime(value: CMTimeValue(tick), timescale: CMTimeScale(hz)) : CMTime(value: CMTimeValue(t * 1000), timescale: 1_000_000), duration: .invalid,
+            frameProperties: k ? [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary : nil, infoFlagsOut: nil) { st, _, out in
+            guard st == 0, let out else { self.lock.lock(); self.wantKey = true; self.lock.unlock(); return }
+            self.toEncode.add(nowMS() - t); self.ship(out, t)
+        }
+    }
+    func ship(_ s: CMSampleBuffer, _ t: Double) {
+        let a = (CMSampleBufferGetSampleAttachmentsArray(s, createIfNecessary: false) as? [[CFString: Any]])?.first
+        let isKey = !(a?[kCMSampleAttachmentKey_NotSync] as? Bool ?? false)
+        guard let block = s.dataBuffer else { return }
+        var body = Writer()
+        if isKey, let f = s.formatDescription {
+            var n = 0; CMVideoFormatDescriptionGetHEVCParameterSetAtIndex(f, parameterSetIndex: 0, parameterSetPointerOut: nil, parameterSetSizeOut: nil, parameterSetCountOut: &n, nalUnitHeaderLengthOut: nil)
+            body.u8(UInt8(n))
+            for i in 0..<n { var p: UnsafePointer<UInt8>?, z = 0; CMVideoFormatDescriptionGetHEVCParameterSetAtIndex(f, parameterSetIndex: i, parameterSetPointerOut: &p, parameterSetSizeOut: &z, parameterSetCountOut: nil, nalUnitHeaderLengthOut: nil); body.u16(z); body.d.append(p!, count: z) }
+        } else { body.u8(0) }
+        body.d.append((try? block.dataBytes()) ?? Data())
+        let chunk = 1150, n = (body.d.count + chunk - 1) / chunk
+        lock.lock(); frame += 1; let id = frame; lock.unlock()
+        var all: [Data] = []; all.reserveCapacity(n)
+        for i in 0..<n {
+            var w = Writer(); w.d.reserveCapacity(chunk + 24)
+            w.u8(10); w.u32(id); w.u16(i); w.u16(n); w.u8(isKey ? 1 : 0); w.u64(UInt64(t * 1000)); w.d.append(body.d[(i * chunk)..<min((i + 1) * chunk, body.d.count)])
+            all.append(w.d)
+        }
+        lock.lock(); sentPackets[id] = all; if id > 120 { sentPackets[id - 120] = nil }; lock.unlock()
+        for p in all { send(p) }
+        size.add(Double(body.d.count) / 1000); count += 1
+        for wait in [6, 25, 80] { // tells the viewer what to expect if the last packets of a burst were lost
+            encodeQ.asyncAfter(deadline: .now() + .milliseconds(wait)) { if self.frame == id { var w = Writer(); w.u8(11); w.u32(id); w.u16(n); self.send(w.d) } }
+        }
+    }
+}
+let host = Host()
+func quit() -> Never { // give the display back before leaving
+    host.releaseAll(); host.stream?.stopCapture { _ in }
+    square?.win.orderOut(nil); virtualDisplay = nil
+    RunLoop.main.run(until: Date() + 0.4)
+    print("stopped"); exit(0)
+}
+
+// The same square as bench/stimulus, on the virtual display, driven by the input the viewer sends.
+var ticks = 0
+final class Square: NSObject {
+    let win: NSWindow, patch = CALayer(); var bits: [CALayer] = [], white: Bool?, n = 0, link: CADisplayLink?
+    init(_ screen: NSScreen) {
+        let f = screen.frame, side = min(f.width, f.height) * 0.5
+        win = NSWindow(contentRect: NSRect(x: f.midX - side / 2, y: f.midY - side / 2, width: side, height: side), styleMask: .borderless, backing: .buffered, defer: false)
+        super.init()
+        win.level = .screenSaver; win.backgroundColor = .gray
+        let root = CALayer(); win.contentView!.wantsLayer = true; win.contentView!.layer = root
+        patch.frame = CGRect(x: 0, y: side * 0.25, width: side, height: side * 0.75); root.addSublayer(patch)
+        for i in 0..<8 { let l = CALayer(); l.frame = CGRect(x: side * CGFloat(i) / 8, y: 0, width: side / 8, height: side * 0.25); l.backgroundColor = .black; root.addSublayer(l); bits.append(l) }
+        win.orderFrontRegardless()
+        RunLoop.main.add(Timer(timeInterval: 0.001, repeats: true) { _ in let on = host.pointer.x > 0.5; if on != self.white { self.white = on; self.show { self.patch.backgroundColor = on ? .white : .black } } }, forMode: .common)
+        link = win.contentView!.displayLink(target: self, selector: #selector(tick)); link!.preferredFrameRateRange = CAFrameRateRange(minimum: Float(hz), maximum: Float(hz), preferred: Float(hz)); link!.add(to: .main, forMode: .common)
+    }
+    func show(_ f: () -> Void) { CATransaction.begin(); CATransaction.setDisableActions(true); f(); CATransaction.commit(); CATransaction.flush() }
+    @objc func tick() { guard host.pointer.y > 0.5 else { return }; n += 1; ticks += 1; let g = n ^ (n >> 1); show { for i in 0..<8 { bits[i].backgroundColor = g >> i & 1 == 1 ? .white : .black } } }
+}
+var square: Square?
+DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+    if testing { guard virtualDisplay != nil, let s = NSScreen.screens.first(where: { ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? UInt32) == display }) else { stop("the test needs --virtual") }; square = Square(s) }
+    Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in host.tidy() }
+    if selftest { if flag("cursor-here") { let b = CGDisplayBounds(display); CGWarpMouseCursorPosition(CGPoint(x: b.midX + b.width / 5, y: b.midY + b.height / 4)) }
+        if flag("no-square") { square?.win.orderOut(nil) }
+        host.pointer.y = 0.8; host.capture(); DispatchQueue.main.asyncAfter(deadline: .now() + 1) { host.toEncode = Stage() } } else { host.begin(); print("ready on port \(port)") }
+}
+if let s = arg("seconds").flatMap(Double.init) { DispatchQueue.main.asyncAfter(deadline: .now() + s) { quit() } }
+signal(SIGTERM, SIG_IGN)
+let term = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+term.setEventHandler { quit() }
+term.resume()
+app.run()
