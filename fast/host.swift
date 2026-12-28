@@ -97,7 +97,7 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
             var r = Reader(body.suffix(8)); let age = abs(Date().timeIntervalSince1970 - Double(r.u64()!))
             hellos = hellos.filter { nowMS() - $0.value < 300_000 }
             guard age < 90, hellos[body] == nil else { return } // stale or replayed
-            hellos[body] = nowMS(); DispatchQueue.main.async { self.cursorSeed = -1 } // a new viewer needs the pointer again
+            hellos[body] = nowMS(); DispatchQueue.main.async { self.cursorSeed = -1; self.clip.reset(offer: false) } // a new viewer needs the pointer again
             let me = Curve25519.KeyAgreement.PrivateKey(), reply = Hello.host(me, answering: p, key)
             guard let s = Hello.keys(me, Data(body.dropFirst().prefix(32)), p, reply, key, isHost: true) else { return }
             releaseAll()
@@ -133,6 +133,8 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
             guard serving, let w = r.u16(), let h = r.u16(), let rate = r.u8(), (640...3840).contains(w), (400...2400).contains(h), (30...120).contains(rate) else { return }
             DispatchQueue.main.async { self.open(UInt32(w), UInt32(h), UInt32(rate)) }
         case 29: if let id = r.u32() { DispatchQueue.main.async { if id == self.cursorID { self.cursorDone = true } } }
+        case 30: if !testing { DispatchQueue.main.async { self.clip.arrived(&r) } }
+        case 31: DispatchQueue.main.async { self.clip.answered(&r) }
         case 28: DispatchQueue.main.async { self.leave("viewer left") }
         default: break
         }
@@ -192,6 +194,9 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
     // The pointer isn't in the picture: the viewer draws it itself, at once, in the shape this Mac wants.
     var cursorID: UInt32 = 0, cursorDone = true, cursorPieces: [Data] = [], cursorSeed: Int32 = -1, cursorAt = 0.0
     let seed = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGSCurrentCursorSeed").map { unsafeBitCast($0, to: (@convention(c) () -> Int32).self) }
+    lazy var clip = Clip(.general) { [unowned self] in self.send($0) }
+    let soundQ = DispatchQueue(label: "sound", qos: .userInteractive); lazy var sound = SoundOut { [unowned self] in self.send($0) }
+    func shareTick() { lock.lock(); let on = sealer != nil; lock.unlock(); if on, stream != nil { clip.tick() } }
     func cursorTick() { // main thread, 60 times a second
         lock.lock(); let on = sealer != nil; lock.unlock()
         guard on, stream != nil else { cursorSeed = -1; return }
@@ -222,11 +227,13 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
             let mode = CGDisplayCopyDisplayMode(display)!, c = SCStreamConfiguration()
             c.width = mode.pixelWidth; c.height = mode.pixelHeight; c.pixelFormat = ["420": kCVPixelFormatType_420YpCbCr8BiPlanarFullRange, "xf44": kCVPixelFormatType_444YpCbCr10BiPlanarFullRange][arg("format") ?? ""] ?? kCVPixelFormatType_32BGRA
             c.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(hz * 2)); c.queueDepth = 4; c.showsCursor = false
+            if !testing { c.capturesAudio = true; c.sampleRate = 48000; c.channelCount = 2; c.excludesCurrentProcessAudio = true }
             if !flag("native-color") { c.colorSpaceName = CGColorSpace.sRGB }
             print("display \(c.width)x\(c.height) at \(mode.refreshRate) Hz")
             self.encoder(c.width, c.height)
             let s = SCStream(filter: SCContentFilter(display: d, excludingWindows: []), configuration: c, delegate: self)
             try? s.addStreamOutput(self, type: .screen, sampleHandlerQueue: self.encodeQ)
+            if !testing { try? s.addStreamOutput(self, type: .audio, sampleHandlerQueue: self.soundQ) }
             s.startCapture { e in if let e { print("capture failed: \(e.localizedDescription)") } }
             DispatchQueue.main.async { if serving, self.shape.isEmpty { s.stopCapture { _ in } } else { self.stream = s }; self.opening = false }
         }
@@ -246,6 +253,15 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
         VTCompressionSessionPrepareToEncodeFrames(s); session = s
     }
     func stream(_ s: SCStream, didOutputSampleBuffer b: CMSampleBuffer, of type: SCStreamOutputType) {
+        if type == .audio {
+            try? b.withAudioBufferList { list, _ in
+                guard list.count > 0, let l = list[0].mData else { return }
+                let r = list.count > 1 ? list[1].mData ?? l : l
+                sound.add(l.assumingMemoryBound(to: Float.self), r.assumingMemoryBound(to: Float.self), Int(list[0].mDataByteSize) / 4)
+            }
+            return
+        }
+        guard type == .screen else { return }
         guard let info = (CMSampleBufferGetSampleAttachmentsArray(b, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]])?.first,
               info[.status] as? Int == SCFrameStatus.complete.rawValue, let px = b.imageBuffer else { return }
         var tb = mach_timebase_info_data_t(); mach_timebase_info(&tb)
@@ -359,7 +375,8 @@ var square: Square?
 DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
     if testing { guard virtualDisplay != nil, let s = NSScreen.screens.first(where: { ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? UInt32) == display }) else { stop("the test needs --virtual") }; square = Square(s) }
     Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in host.tidy() }
-    if !testing { let t = Timer(timeInterval: 1.0 / 60, repeats: true) { _ in host.cursorTick() }; t.tolerance = 0.004; RunLoop.main.add(t, forMode: .common) }
+    if !testing { let t = Timer(timeInterval: 1.0 / 60, repeats: true) { _ in host.cursorTick() }; t.tolerance = 0.004; RunLoop.main.add(t, forMode: .common)
+        RunLoop.main.add(Timer(timeInterval: 0.01, repeats: true) { _ in host.shareTick() }, forMode: .common) }
     if selftest { if flag("cursor-here") { let b = CGDisplayBounds(display); CGWarpMouseCursorPosition(CGPoint(x: b.midX + b.width / 5, y: b.midY + b.height / 4)) }
         if flag("no-square") { square?.win.orderOut(nil) }
         host.pointer.y = 0.8; host.capture(); DispatchQueue.main.asyncAfter(deadline: .now() + 1) { host.toEncode = Stage() } } else { host.begin(); print("ready on port \(port)") }

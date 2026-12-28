@@ -28,6 +28,7 @@ private final class Glass: NSView {
     let g = Glass(frame: content.bounds); g.autoresizingMask = [.width, .height]; g.wantsLayer = true; g.isHidden = true
     content.addSubview(g); holder = g; g.fix()
     v.onPicture = { DispatchQueue.main.async { g.isHidden = false } }
+    if getenv("SCREENSHARE_FAST_TEST_KEY") == nil { v.share(.general) { NSApp.isActive } }
     v.start(); return 1
 }
 /// 0 not open, 1 no answer yet, 2 connected and waiting for a picture, 3 live

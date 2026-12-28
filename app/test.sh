@@ -7,9 +7,12 @@ export PATH="$HOME/.blood/bin:$PATH"
 xcrun clang -O2 -Wall srp.c srp_test.c -o srp_test && ./srp_test
 [ -f lib/libfast.dylib ] || ../fast/build.sh >/dev/null
 blood build app.main -o ./app
+mkdir -p ../fast/build/st; cp ../fast/share_test.swift ../fast/build/st/main.swift
+swiftc -O -swift-version 5 -suppress-warnings ../fast/link.swift ../fast/share.swift ../fast/build/st/main.swift -o ../fast/build/share_test
 D=$(mktemp -d); trap 'rm -rf "$D"' EXIT
 export SCREENSHARE_HOST=127.0.0.1 SCREENSHARE_USER=tester SCREENSHARE_TEST_PASSWORD="stand-in password" SCREENSHARE_TEST_SECONDS=7
 bad=0
+../fast/build/share_test || bad=1
 run() { # mode port, text the client or server must print
   python3 -u fake_mac.py "$2" "$1" >"$D/$1.srv" 2>&1 & sleep 1
   SCREENSHARE_PORT=$2 ./app >"$D/$1.cli" 2>&1 || true

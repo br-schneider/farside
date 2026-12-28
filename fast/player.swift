@@ -22,6 +22,12 @@ final class Viewer {
     // For the app: what is going on, the remote pointer's shape, and how to stop.
     var shown = 0, heard = 0.0, pictured = false, closed = false, talk = true, onPicture: () -> Void = {}, onCursor: (CGImage, CGPoint, CGSize) -> Void = { _, _, _ in }
     var cursorID: UInt32 = 0, cursorParts: [Int: Data] = [:], cursorShown: UInt32 = 0
+    var clip: Clip?, sound: SoundIn?, clipTimer: Timer?
+    /// Shares this pasteboard and plays the other Mac's sound. `may`: when a copy made here may be sent.
+    func share(_ board: NSPasteboard, may: @escaping () -> Bool) {
+        clip = Clip(board, may: { [unowned self] in self.pictured && may() }) { [unowned self] in self.send($0) }; sound = SoundIn()
+        let t = Timer(timeInterval: 0.01, repeats: true) { [unowned self] _ in if self.sealer != nil { self.clip?.tick() } }; RunLoop.main.add(t, forMode: .common); clipTimer = t
+    }
     var live: Bool { sealer != nil && pictured }
 
     init(key: SymmetricKey, to: sockaddr_in, lose: Double = 0, narrow: Double = 0) {
@@ -60,7 +66,7 @@ final class Viewer {
         if p.first == 2, sealer == nil {
             guard let body = Hello.check(p, key, over: hello), let s = Hello.keys(me, Data(body.dropFirst()), hello, p, key, isHost: false) else { return }
             lock.lock(); pending = [:]; next = 0; unacked = []; seq = 0; bestTrip = 1e9; lossTop = 0; arrived = 0; loss = 0; cursorShown = 0; cursorID = 0; lock.unlock()
-            pictured = false; heard = nowMS(); joined = heard; sealer = s; send(Data([23])); if talk { print("connected") }; return
+            pictured = false; heard = nowMS(); joined = heard; sealer = s; if clip != nil { let old = sound; sound = SoundIn(); old?.stop(); DispatchQueue.main.async { self.clip?.reset(offer: true) } }; send(Data([23])); if talk { print("connected") }; return
         }
         guard let m = sealer?.open(p) else { return }
         heard = nowMS()
@@ -98,6 +104,9 @@ final class Viewer {
             guard let t = r.u64(), let h = r.u64() else { return }
             let now = nowMS(), trip = now - Double(t) / 1000; trips.add(trip); lastTrip = trip
             if trip < bestTrip { bestTrip = trip; ahead = Double(h) / 1000 - (now - trip / 2) } else { bestTrip += 0.02 }
+        case 30: DispatchQueue.main.async { self.clip?.arrived(&r) }
+        case 31: DispatchQueue.main.async { self.clip?.answered(&r) }
+        case 32: sound?.arrived(&r)
         case 14: // the remote pointer's shape, in pieces, repeated until answered
             guard let id = r.u32(), let i = r.u8(), let n = r.u8(), let hx = r.f32(), let hy = r.f32(), let w = r.f32(), let h = r.f32(), n > 0, i < n else { return }
             var a = Writer(); a.u8(29); a.u32(id)
@@ -170,7 +179,7 @@ final class Viewer {
         if !pictured, n % 25 == 0 { var w = Writer(); w.u8(27); w.u16(shape.0); w.u16(shape.1); w.u8(UInt8(shape.2)); send(w.d) }
         if n % 250 == 0 { if talk { print("shown \(count) fps, captured to all here \(whole.text) ms, round trip \(trips.text) ms, decode \(decode.text) ms, to screen \(toScreen.text) ms, rebuilt \(mended), asked again for \(nacks), dropped on purpose \(dropped)") }; count = 0 }
     }
-    func close() { guard !closed else { return }; send(Data([28])); usleep(20_000); closed = true; timer?.cancel(); shutdown(udp.fd, SHUT_RDWR); Darwin.close(udp.fd) }
+    func close() { guard !closed else { return }; send(Data([28])); usleep(20_000); closed = true; clipTimer?.invalidate(); clip = nil; sound?.stop(); timer?.cancel(); shutdown(udp.fd, SHUT_RDWR); Darwin.close(udp.fd) }
     func show(_ d: Data, _ stamp: UInt64) {
         var r = Reader(d), sets: [Data] = []
         for _ in 0..<Int(r.u8() ?? 0) { guard let n = r.u16(), n <= r.left else { return }; sets.append(Data(r.b[r.i..<(r.i + n)])); r.i += n }

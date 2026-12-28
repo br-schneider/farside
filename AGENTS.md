@@ -224,8 +224,10 @@ The app over the real link, sharing the real desktop, three runs of 12 to 15 tri
 
 Brett's first hands-on try was good, except that Dock clicks acted as command-clicks. Likely cause, not caught in the act: another app swallowed the release of Command. `let_go()` in `app/session.m` now releases anything the keyboard says isn't down, and `app/test.sh` covers it.
 
+**Clipboard and sound** (`fast/share.swift`, tested by `fast/share_test.swift` with 20% loss, and by hand between the two Macs): text, rich text, HTML and pictures up to 8 MB, both ways. Copies marked private by a password manager and copied files are not sent. The viewer sends its clipboard only while its window is in front. Sound is uncompressed stereo with each packet carrying the one from 10 ms before; 699 blocks arrived with no gaps on the real link. The other Mac's own speakers keep playing. With both on, one run of 12 trials: still 51 ms, moving 53 ms, 119 pictures a second.
+
 1. Use it for real work: pointer shapes, double-click, dragging, shortcuts, typing, reconnecting after sleep.
-2. Clipboard, then sound.
+2. A name and an icon.
 3. Retest with `bench/badnet.sh`: the link control and the app are both newer than the Apple comparisons.
 4. An outside review of the login and encryption before inviting anyone to install it.
 5. Find why a still screen is slower than a moving one.
