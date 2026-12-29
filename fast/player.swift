@@ -258,8 +258,8 @@ final class Viewer {
         if shift != 0 {
             let a = guess.moving(w, h), l = a[0] / Double(w), r = a[2] / Double(w), t = a[1] / Double(h), b = a[3] / Double(h), d = max(t - b, min(b - t, Double(shift) / Double(h)))
             quad([l, max(t, t + d), r, min(b, b + d)], [l, max(t, t - d), r, min(b, b - d)])
-            let x = l + 6 / Double(w), y = d > 0 ? t + 2.5 / Double(h) : b - 2.5 / Double(h) // what isn't known yet, in the page's own colour
-            quad(d > 0 ? [l, t, r, t + d] : [l, b + d, r, b], [x, y, x, y])
+            let y = (Double(guess.plainRow(px, top: d > 0, a)) + 0.5) / Double(h) // what isn't known yet, in the page's own colours
+            quad(d > 0 ? [l, t, r, t + d] : [l, b + d, r, b], [l, y, r, y])
         }
         e.endEncoding()
         let t = nowMS(), id = drawn

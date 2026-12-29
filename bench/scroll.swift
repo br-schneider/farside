@@ -15,7 +15,7 @@ v.onScene = { k, a in mu.lock(); if k != kind || area.isEmpty || a[0..<4] != are
 v.onFrame = { px in frame += 1; let id = frame; mu.lock(); let a = area; mu.unlock(); bq.async { let d = moved(px, a); mu.lock(); while place.count <= id { place.append(place.last!) }; place[id] = place[id - 1] + d; mu.unlock() } }
 func moved(_ px: CVPixelBuffer, _ area: [Double]) -> Int {
   guard area.count == 8, area[2] > 0 else { return 0 }
-  let site = CommandLine.arguments.contains("site"), area = site ? [area[0] + 330.0 / 1512, area[1] + 100.0 / 982, area[2] - 400.0 / 1512, area[3] - 100.0 / 982] : area // only the part that moves
+  let site = CommandLine.arguments.contains("site"), lin = CommandLine.arguments.contains("lin"), area = lin ? [area[0] + 260.0 / 1512, area[1] + 100.0 / 982, area[2] - 280.0 / 1512, area[3] - 120.0 / 982] : site ? [area[0] + 330.0 / 1512, area[1] + 100.0 / 982, area[2] - 400.0 / 1512, area[3] - 100.0 / 982] : area // only the part that moves
   let W = Double(CVPixelBufferGetWidth(px)), H = Double(CVPixelBufferGetHeight(px))
   let x0 = Int(max(0, area[0]) * W) + 8, x1 = Int(min(1, area[0] + area[2]) * W) - 48, y0 = Int(max(0, area[1]) * H) + 8, y1 = Int(min(1, area[1] + area[3]) * H) - 8
   guard x1 - x0 > 200, y1 - y0 > 300 else { return 0 }
@@ -50,6 +50,18 @@ Thread {
   v.input(0, xy[0] / xy[2], xy[1] / xy[3], 0); if !blind { v.send(Data([34])) }; sleep(1); wait(); _ = part()
   mu.lock(); print("prediction \(on ? "on" : blind ? "off, and no lookups on the mini" : "off"): area kind \(kind), \(area.map { String(format: "%.3f", $0) }.joined(separator: " "))"); var at = place.last!; mu.unlock()
   if bad { Thread { while true { usleep(1_100_000); v.deaf = nowMS() + 400; usleep(400_000) } }.start() }
+  if CommandLine.arguments.contains("lin") { // flicks, as a trackpad makes them
+    for f in 0..<5 {
+      let way = f < 3 ? -1.0 : 1.0; usleep(300_000); v.drawQ.sync {}; bq.sync {}; mu.lock(); shows = []; asks = []; mu.unlock()
+      for i in 0..<110 { let d = (way * 60 * min(1, Double(i + 1) / 6) * exp(-Double(i) / 22)).rounded(); if d != 0 { ask(d) }; usleep(8_333) }
+      wait(); mu.lock(); let s = shows.sorted { $0.0 < $1.0 }; mu.unlock()
+      let pos = s.map { place[min($0.1, place.count - 1)] + $0.2 }; var back = 0, worst = 0
+      for i in 1..<max(2, pos.count) where i < pos.count { let step = Double(pos[i] - pos[i - 1]) * way; if step < -1 { back += 1; worst = max(worst, Int(-step)) } }
+      at = judge("flick \(way < 0 ? "down" : "up")", at)
+      print("      jumped backwards \(back) times (worst \(worst) px), biggest blank strip \(s.map { abs($0.2) }.max() ?? 0) px of \(Int(area[3] * 1964)), edges: \(v.guess.fixed), wrong guesses \(v.guess.wrong)")
+    }
+    v.close(); exit(0)
+  }
   for i in 0..<24 { ask([-10.0, -23, -40, -7, 15][i % 5]); usleep(150_000 + UInt32(i * 1700)) }; wait(); at = judge("single steps", at)
   for i in 0..<240 { ask(-(1 + (bad ? 3 : 11) * sin(Double(i) / 240 * .pi)).rounded()); usleep(8_333) }; wait(); at = judge("smooth scroll", at)
   for i in 0..<240 { ask(((bad ? 4 : 10) * sin(Double(i) / 30 * .pi)).rounded()); usleep(8_333) }; wait(); at = judge("back and forth", at)

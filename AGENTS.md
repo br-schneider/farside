@@ -188,7 +188,11 @@ From the scroll being sent to it being on screen here, median ms (95% within), t
 With 5% loss and 0.4 s of silence in every 1.5 s, TextEdit: 21 ms, 1 wrong picture of 544, by 2 pixels. The same test on the website doesn't count: the ruler lost track there even with prediction off.
 
 - Before the sender reported when scrolls were carried out, one Wi-Fi stall gave 102 wrong pictures of 234. That version is gone, but it shows where the risk is.
-- Newly revealed rows are a plain strip in the page's colour until the picture arrives.
+- Newly revealed rows are a plain strip in the page's colours until the picture arrives. Brett found the first version glitchy in Linear. Recreated with a list inside a page (`bench/scroll-list.py`): a flick blanked up to 932 of the list's 1,526 rows of pixels. The page is now moved ahead by at most an eighth of the area, or 180 pixels if that's more, but never over a third; the same flicks blank 190.
+- That limit costs delay in fast scrolls: up to 166 ms (95%) in a flick, and 29 ms instead of 22 (95% within 106) in TextEdit's smooth scroll. Then pictures land between two scroll positions, which `bench/scroll.swift` counts as wrong.
+- In 5 flicks after the fix, 4 small backward jumps, at most 16 pixels. Cause not known; none in 5 earlier flicks.
+- Pages with their own scrolling lists only say that the whole window scrolls, so the first scroll is never predicted: it shows which part moves. The same happens when the pointer moves over a part that stayed put.
+- The table above is from before these changes. Later runs in the same evening showed 3 to 5 ms on both the old and new versions, so the screen timing varies between sessions; don't quote those.
 - Chrome doesn't say how long a page is, so scrolling past the end can slide the page and snap it back, once, until a scroll that way works again. TextEdit does say, and doesn't do this.
 - Asking about Chrome's page turns on its accessibility mode, which may slow it. No effect seen in four runs, but the Wi-Fi was noisy.
 - Not tested: Safari, Electron apps, trackpad momentum by hand, zoomed pages, sideways scrolling (never predicted), windows overlapping the scrolling area, a really distant Mac.

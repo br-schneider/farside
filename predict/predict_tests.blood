@@ -24,11 +24,11 @@ test "shows a scroll at once and lets go when the picture catches up" {
     applied(mut g, 1u32, 8.0)
     ask(mut g, 1u32, -10)
     applied(mut g, 1u32, 16.0)
-    assert shift(mut g, 17.0, 0u32) == -60
+    assert shift(mut g, 17.0, 0u32, 4000) == -60
     assert frame(mut g, 50.0, at(p, 1000), at(p, 1050), 8u32) == -50
-    assert shift(mut g, 51.0, 0u32) == -10
+    assert shift(mut g, 51.0, 0u32, 4000) == -10
     assert frame(mut g, 58.0, at(p, 1050), at(p, 1060), 8u32) == -10
-    assert shift(mut g, 59.0, 0u32) == 0
+    assert shift(mut g, 59.0, 0u32, 4000) == 0
     assert g.right == 3u32 && g.wrong == 0u32
 }
 
@@ -38,7 +38,7 @@ test "a picture that hasn't moved yet changes nothing" {
     ask(mut g, 1u32, 40)
     applied(mut g, 1u32, 0.0)
     assert frame(mut g, 10.0, at(p, 1000), at(p, 1000), 8u32) == 0
-    assert shift(mut g, 11.0, 0u32) == 40
+    assert shift(mut g, 11.0, 0u32, 4000) == 40
 }
 
 test "stops guessing one way after a wrong guess, until it works again" {
@@ -46,17 +46,17 @@ test "stops guessing one way after a wrong guess, until it works again" {
     let g = fresh()
     ask(mut g, 1u32, 40)
     applied(mut g, 1u32, 0.0)
-    assert shift(mut g, 200.0, 0u32) == 40
-    assert shift(mut g, 300.0, 1u32) == 40
-    assert shift(mut g, 300.0, 0u32) == 0
+    assert shift(mut g, 200.0, 0u32, 4000) == 40
+    assert shift(mut g, 300.0, 1u32, 4000) == 40
+    assert shift(mut g, 300.0, 0u32, 4000) == 0
     assert g.wrong == 1u32
     ask(mut g, 1u32, 40)
     applied(mut g, 1u32, 310.0)
-    assert shift(mut g, 311.0, 0u32) == 0
+    assert shift(mut g, 311.0, 0u32, 4000) == 0
     assert frame(mut g, 360.0, at(p, 1000), at(p, 960), 8u32) == 40
     ask(mut g, 1u32, 40)
     applied(mut g, 1u32, 370.0)
-    assert shift(mut g, 371.0, 0u32) == 40
+    assert shift(mut g, 371.0, 0u32, 4000) == 40
 }
 
 test "never goes past the known end of the page" {
@@ -68,7 +68,7 @@ test "never goes past the known end of the page" {
     applied(mut g, 1u32, 1.0)
     ask(mut g, 1u32, 20)
     applied(mut g, 1u32, 2.0)
-    assert shift(mut g, 3.0, 0u32) == 25
+    assert shift(mut g, 3.0, 0u32, 4000) == 25
 }
 
 // A sender that shows each scroll 30 to 70 ms late, several at a time, with compression noise.
@@ -104,7 +104,7 @@ test "what is shown is always where the page ends up" (seed: u64) {
         for j in 0u64..now.len() { if (j + i) % 5u64 == 0u64 && now[j] < 250u8 { now[j] = now[j] + 3u8 } }
         let _ = frame(mut g, t, at(p, seen), now, 8u32)
         seen = to
-        assert seen - shift(mut g, t, 0u32) == asked
+        assert seen - shift(mut g, t, 0u32, 4000) == asked
     }
     assert g.wrong == 0u32
 }
@@ -165,9 +165,28 @@ test "a scroll stuck on the way is not a wrong guess" {
     let g = fresh()
     ask(mut g, 7u32, -40)
     assert frame(mut g, 900.0, at(p, 1000), at(p, 1000), 8u32) == 0
-    assert shift(mut g, 900.0, 0u32) == -40
+    assert shift(mut g, 900.0, 0u32, 4000) == -40
     applied(mut g, 6u32, 890.0)
     applied(mut g, 7u32, 910.0)
     assert frame(mut g, 930.0, at(p, 1000), at(p, 1040), 8u32) == -40
     assert g.wrong == 0u32
+}
+
+test "a new page isn't guessed at until one scroll has shown what moves" {
+    let p = page()
+    let g = fresh()
+    reset(mut g, 0u32)
+    ask(mut g, 1u32, -24)
+    applied(mut g, 1u32, 0.0)
+    assert shift(mut g, 1.0, 0u32, 4000) == 0
+    assert frame(mut g, 20.0, framed(p, 1000), framed(p, 1024), 8u32) == -24
+    ask(mut g, 2u32, 500)
+    assert shift(mut g, 21.0, 0u32, 4000) == 500
+    assert shift(mut g, 21.0, 0u32, 200) == 200
+}
+
+test "the plainest row is the one without text" {
+    let v = Vec.filled<u8>(6400u64, 30u8)
+    for i in 0u64..3200u64 { if (i / 40u64) % 2u64 == 0u64 { v[i] = 200u8 } }
+    assert plain_row(v, 640u32, 0u32, 160u32, 0u32, 10u32) >= 5u32
 }

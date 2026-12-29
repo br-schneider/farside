@@ -153,10 +153,11 @@ fn edges(mut s: Guess, old: [u8], now: [u8], bins: u64, d: i32) {
         }
         y = y + 3
     }
+    // What was found to stay put before still counts until it is seen to move, or the edge would flicker.
     let left: u64 = 0
-    while left < bins && stayed[left] > 4u32 * went[left] + 4u32 { left = left + 1u64 }
+    while left < bins && (stayed[left] > 4u32 * went[left] + 4u32 || (left < s.fixed_left.to_u64() && went[left] < 3u32)) { left = left + 1u64 }
     let right: u64 = 0
-    while left + right < bins && stayed[bins - 1u64 - right] > 4u32 * went[bins - 1u64 - right] + 4u32 { right = right + 1u64 }
+    while left + right < bins && (stayed[bins - 1u64 - right] > 4u32 * went[bins - 1u64 - right] + 4u32 || (right < s.fixed_right.to_u64() && went[bins - 1u64 - right] < 3u32)) { right = right + 1u64 }
     if left + right >= bins { return }
     s.fixed_left = left.to_u32()
     s.fixed_right = right.to_u32()
@@ -166,6 +167,8 @@ fn edges(mut s: Guess, old: [u8], now: [u8], bins: u64, d: i32) {
     let top: i64 = 0
     let bottom: i64 = rows
     let unbroken = true // so far from the top nothing changed
+    let first_change: i64 = rows
+    let last_change: i64 = 0
     y = 0
     while y < rows {
         let known = y >= start && y < last // whether where it would have come from was in view
@@ -186,6 +189,8 @@ fn edges(mut s: Guess, old: [u8], now: [u8], bins: u64, d: i32) {
         if changed > 0u32 {
             unbroken = false
             bottom = rows
+            if first_change == rows { first_change = y }
+            last_change = y + 1
         } else {
             if fixed >= 2u32 {
                 if unbroken { top = y + 3 }
@@ -195,8 +200,10 @@ fn edges(mut s: Guess, old: [u8], now: [u8], bins: u64, d: i32) {
         y = y + 3
     }
     if first_moving < 0 { return }
-    if top > 0 || first_moving < s.fixed_top.to_i64() { s.fixed_top = top.to_u32() }
-    if bottom < rows || last_moving > rows - s.fixed_bottom.to_i64() { s.fixed_bottom = (rows - bottom).to_u32() }
+    let old_top = s.fixed_top.to_i64()
+    if top > old_top || first_change + 3 < old_top { s.fixed_top = top.to_u32() }
+    let old_bottom = rows - s.fixed_bottom.to_i64()
+    if bottom < old_bottom || last_change > old_bottom + 3 { s.fixed_bottom = (rows - bottom).to_u32() }
 }
 
 fn expire(mut s: Guess, t: f64) {
@@ -259,7 +266,10 @@ pub fn frame(mut s: Guess, t: f64, old: [u8], now: [u8], bins: u32) -> i32 {
         let took = (t - s.at[(shown - 1u32).to_u64()]).to_f32()
         if took > 0.0 && took < 1000.0 { s.lag = s.lag * 0.9 + took * 0.1 }
         s.right = s.right + shown
-        if moved > 0 { s.trust_up = 1u32 } else { s.trust_down = 1u32 }
+        // The first scroll seen to work also shows what stays put, so from here on both ways are safe to guess.
+        let fresh = s.trust_up == 0u32 && s.trust_down == 0u32
+        if moved > 0 || fresh { s.trust_up = 1u32 }
+        if moved < 0 || fresh { s.trust_down = 1u32 }
         if s.room_up >= 0 { s.room_up = std.num.max(s.room_up - moved, 0) }
         if s.room_down >= 0 { s.room_down = std.num.max(s.room_down + moved, 0) }
         edges(mut s, old, now, b, moved)
@@ -270,14 +280,37 @@ pub fn frame(mut s: Guess, t: f64, old: [u8], now: [u8], bins: u32) -> i32 {
     0
 }
 
-/// How far to move the last picture before showing it. `stalled` when pictures or scrolls are known to be stuck on the way.
+/// How far to move the last picture before showing it, `most` at the furthest: rows that aren't here yet can only be left
+/// blank, and a big blank strip looks worse than a short delay. `stalled` when pictures or scrolls are known to be stuck on the way.
 @export("predict_shift")
-pub fn shift(mut s: Guess, t: f64, stalled: u32) -> i32 {
+pub fn shift(mut s: Guess, t: f64, stalled: u32, most: i32) -> i32 {
     expire(mut s, if stalled != 0u32 { t - 1500.0 } else { t - 60.0 })
     let sum = total(s, s.waiting)
     if sum > 0 && s.trust_up == 0u32 { return 0 }
     if sum < 0 && s.trust_down == 0u32 { return 0 }
-    sum
+    std.num.clamp(sum, 0 - most, most)
+}
+
+/// The plainest of the rows `from..to`, whose colours can stand in for rows that aren't here yet.
+@export("predict_plain_row")
+pub fn plain_row(pixels: [u8], stride: u32, x: u32, w: u32, from: u32, to: u32) -> u32 {
+    let best = from
+    let least: u32 = std.u32.MAX
+    for y in from..to {
+        let start = y.to_u64() * stride.to_u64() + x.to_u64() * 4u64 + 1u64
+        let edges: u32 = 0
+        let last = pixels[start]
+        for i in 1u64..(w / 2u32).to_u64() {
+            let p = pixels[start + i * 8u64]
+            if gap(p, last) > NOISE { edges = edges + 1u32 }
+            last = p
+        }
+        if edges < least {
+            least = edges
+            best = y
+        }
+    }
+    best
 }
 
 /// Brightness samples for `frame`: green, averaged over every fourth pixel of `bins` strips in each row.

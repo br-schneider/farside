@@ -10,6 +10,7 @@ else
   python3 -c "
 import random; random.seed(5); w='river stone lamp orbit cedar match paper quiet signal north amber glass turn window field copper'.split()
 print('<title>scroll test</title><body style=\"font:17px/1.5 -apple-system;max-width:900px;margin:40px auto\">'+open('/tmp/screenshare-bench/extra').read()+''.join(f'<h3>{i} '+' '.join(random.choices(w,k=4))+'</h3><p>'+' '.join(random.choices(w,k=random.randint(30,120)))+'</p>' for i in range(500)))" > $D/scroll.html
+  [ "$1" = lin ] && cp $D/lin.html $D/scroll.html
   open -n -a "Google Chrome" --args --user-data-dir=$D/chrome --no-first-run --no-default-browser-check --use-mock-keychain --window-position=100,60 --window-size=1200,850 file://$D/scroll.html; sleep 5; P=$(pgrep -f "Google Chrome --user-data-dir=$D/chrome" | head -1); [ -n "$P" ] || P=$(pgrep -f "MacOS/Google Chrome.*$D/chrome" | head -1)
 fi
 echo $P > $D/pid; $D/winat $P; sleep 19; kill $P; sleep 1; rm -rf $D/extra $D/scroll.txt $D/scroll.html $D/chrome

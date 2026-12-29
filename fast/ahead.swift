@@ -13,7 +13,7 @@ final class Ahead {
     /// What the other Mac says is under the pointer: 0 nothing that scrolls, 1 something, 2 something whose length is known.
     func scene(_ kind: UInt8, _ v: [Double]) {
         guard v.count == 8, kind > 0, v[2] > 0, v[3] > 0, v[7] > 0 else { if !area.isEmpty { area = []; predict_reset(&g, 0) }; return }
-        if area.isEmpty || zip(area, v).prefix(4).contains(where: { abs($0 - $1) > 0.0005 }) { predict_reset(&g, 1); sampled = false }
+        if area.isEmpty || zip(area, v).prefix(4).contains(where: { abs($0 - $1) > 0.0005 }) { predict_reset(&g, kind == 2 && v[5] > 0 ? 1 : 0); sampled = false }
         area = v
         if kind == 2, v[5] > 0 { predict_room(&g, Int32(clamping: Int(v[4] * v[7])), Int32(clamping: Int((v[5] - v[4]) * v[7]))) } else { predict_room(&g, -1, -1) }
     }
@@ -32,6 +32,10 @@ final class Ahead {
     func forget() { area = []; sampled = false; predict_reset(&g, 0) }
     func scrolled(_ points: Double, number: UInt32, at p: CGPoint) {
         guard !area.isEmpty, p.x >= area[0], p.x <= area[0] + area[2], p.y >= area[1], p.y <= area[1] + area[3], let last else { return }
+        // The other Mac often knows only that a whole page scrolls. A pointer over a part that stayed put last time means
+        // another list is about to scroll, so start over.
+        let m = moving(CVPixelBufferGetWidth(last), CVPixelBufferGetHeight(last)), x = p.x * Double(CVPixelBufferGetWidth(last)), y = p.y * Double(CVPixelBufferGetHeight(last))
+        if x < m[0] || x > m[2] || y < m[1] || y > m[3] { predict_reset(&g, 0); sampled = false }
         if !sampled { sampled = sample(last, &old) }
         if sampled { predict_ask(&g, number, Int32(clamping: Int(points * area[7]))) }
     }
@@ -43,7 +47,17 @@ final class Ahead {
         guard sample(px, &now) else { sampled = false; return }
         _ = predict_frame(&g, taken, old, old.count, now, now.count, UInt32(bins)); swap(&old, &now); took.add(nowMS() - t)
     }
-    func shift(stalled: Bool) -> Int { area.isEmpty ? 0 : Int(predict_shift(&g, nowMS(), stalled ? 1 : 0)) }
+    func shift(stalled: Bool) -> Int { area.isEmpty ? 0 : Int(predict_shift(&g, nowMS(), stalled ? 1 : 0, Int32(min(box.3 / 3, max(180, box.3 / 8))))) }
+    private var plain: (CVPixelBuffer?, Bool, Int) = (nil, false, 0)
+    /// A row near the top or bottom of the moving part with nothing on it.
+    func plainRow(_ px: CVPixelBuffer, top: Bool, _ m: SIMD4<Double>) -> Int {
+        if plain.0 === px, plain.1 == top { return plain.2 }
+        let row = CVPixelBufferGetBytesPerRow(px), h = CVPixelBufferGetHeight(px), t = Int(m[1]), b = min(h, Int(m[3])), w = Int(m[2] - m[0])
+        guard w > 40, b - t > 120, CVPixelBufferLockBaseAddress(px, .readOnly) == 0, let p = CVPixelBufferGetBaseAddress(px) else { return top ? t : b - 1 }
+        defer { CVPixelBufferUnlockBaseAddress(px, .readOnly) }
+        let y = Int(predict_plain_row(p.assumingMemoryBound(to: UInt8.self), row * h, UInt32(row), UInt32(m[0]), UInt32(w - 2), UInt32(top ? t + 2 : b - 100), UInt32(top ? t + 100 : b - 2)))
+        plain = (px, top, y); return y
+    }
     /// The part that moves, in pixels of the picture: the scrolling area less the headers and sidebars that stay put. Left, top, right, bottom.
     func moving(_ w: Int, _ h: Int) -> SIMD4<Double> {
         let W = Double(w), H = Double(h), strip = box.2 / bins / 4 * 4
