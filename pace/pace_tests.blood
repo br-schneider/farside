@@ -11,7 +11,7 @@ fn draw(mut x: u64) -> f64 {
 /// Thirty seconds of a full-screen flick at 120 pictures a second, a millisecond at a time. The link holds 128 KB and drops
 /// the rest; while paused it drops everything. `old` is the rule this replaced.
 fn run(l: Link, old: bool, seed: u64) -> Seen {
-    let p = start()
+    let p = start(25.0)
     let x: u64 = seed * 7919u64 + 1u64
     let waiting: f64 = 0.0 // KB at the sender
     let queue: f64 = 0.0 // KB in the link
@@ -126,7 +126,7 @@ test "ordinary loss changes nothing" {
 }
 
 test "back to full speed within four seconds of a long slow spell, and at once after a pause" {
-    let p = start()
+    let p = start(25.0)
     for _i in 0u64..12u64 { step(mut p, 0.4, 200.0) }
     assert p.rate == SLOWEST
     let n: u64 = 0
@@ -137,7 +137,7 @@ test "back to full speed within four seconds of a long slow spell, and at once a
     let took = "${n * 200u64} ms back to 100 Mbps after a long slow spell"
     let _ = dbg(took)
     assert n <= 20u64
-    p = start()
+    p = start(25.0)
     step(mut p, 0.0, 60.0)
     step(mut p, 0.6, 60.0)
     step(mut p, 0.0, 60.0)
@@ -146,10 +146,113 @@ test "back to full speed within four seconds of a long slow spell, and at once a
 }
 
 test "always between the slowest and the fastest" (seed: u64) {
-    let p = start()
+    let p = start(25.0)
     let x: u64 = seed * 7919u64 + 1u64
     for _i in 0u64..5000u64 {
         step(mut p, draw(mut x) * draw(mut x), draw(mut x) * 300.0)
         assert p.rate >= SLOWEST && p.rate <= FASTEST
     }
+}
+
+struct Slow { video: f64, delay: f64, lost: f64, gap: f64 }
+
+/// Forty seconds of non-stop scrolling over a slow link that queues up to 100 ms, with news of it `trip` ms late. Counts the last thirty.
+/// `fixed`: never change the quality, as before.
+fn crawl(mbps: f64, trip: u64, fixed: bool, seed: u64) -> Slow {
+    let p = start(25.0)
+    let x: u64 = seed * 7919u64 + 1u64
+    let waiting: f64 = 0.0
+    let queue: f64 = 0.0
+    let next: f64 = 0.0
+    let sent: f64 = 0.0
+    let lost: f64 = 0.0
+    let got: f64 = 0.0
+    let least: f64 = 1000.0
+    let news: Vec<(f64, f64, f64, f64)> = []
+    let sum = Slow { video: 0.0, delay: 0.0, lost: 0.0, gap: 0.0 }
+    let since: f64 = 0.0
+    let all: f64 = 0.0
+    for t in 0u64..40000u64 {
+        since = since + 1.0
+        if t.to_f64() >= next {
+            next = next + 8.333
+            if waiting <= p.rate * 2.5 {
+                waiting = waiting + p.video * 1.04 * 1.15 * (0.5 + draw(mut x)) // KB: a picture, with its spares
+                since = 0.0
+            }
+        }
+        if t > 10000u64 { sum.gap = std.num.max(sum.gap, since) }
+        let out = std.num.min(waiting, p.rate * 0.125)
+        waiting = waiting - out
+        let carried = std.num.min(queue, mbps * 0.125)
+        queue = queue - carried
+        let gone = std.num.max(queue + out - mbps * 12.5, 0.0)
+        queue = queue + out - gone
+        sent = sent + out
+        lost = lost + gone
+        got = got + carried
+        least = std.num.min(least, queue / (mbps * 0.125))
+        if t > 10000u64 {
+            all = all + out
+            sum.lost = sum.lost + gone
+            sum.delay = sum.delay + (queue / (mbps * 0.125) + waiting / (p.rate * 0.125)) / 30000.0
+            sum.video = sum.video + p.video / 30000.0
+        }
+        if t % 200u64 == 199u64 {
+            news.push((if sent > 4.0 { lost / sent } else { 0.0 }, sent * 0.04, least, got * 0.04))
+            sent = 0.0
+            lost = 0.0
+            got = 0.0
+            least = 1000.0
+            let late = trip / 200u64 + 1u64
+            if news.len() > late {
+                let (l, s, q, g) = news[news.len() - 1u64 - late]
+                step(mut p, l, s)
+                if !fixed { quality(mut p, q, g, 1.15) }
+            }
+        }
+    }
+    sum.lost = sum.lost / all
+    sum
+}
+
+test "quality follows a slow link, near or far" {
+    for mbps in [30.0f64, 20.0, 10.0, 5.0] {
+        for trip in [20u64, 240] {
+            let was = crawl(mbps, trip, true, 3u64)
+            let now = crawl(mbps, trip, false, 3u64)
+            let line = "$mbps Mbps, $trip ms: picture ${percent(was.video)} then ${percent(now.video)} kbps, waits ${was.delay.to_i64()} then ${now.delay.to_i64()} ms, lost ${percent(was.lost)} then ${percent(now.lost)} of 1000, longest gap ${was.gap.to_i64()} then ${now.gap.to_i64()} ms"
+            let _ = dbg(line)
+            assert now.delay < 45.0
+            assert now.lost < 0.02
+            assert now.video > mbps * 0.45
+        }
+    }
+}
+
+test "a lull while backed up doesn't ruin the picture for long" {
+    let p = start(25.0)
+    for g in [28.0f64, 28.0, 3.0, 2.0, 4.0, 3.0, 2.0, 3.0] { quality(mut p, 60.0, g, 1.1) }
+    let low = p.video
+    for _i in 0u64..15u64 { quality(mut p, 3.0, 5.0, 1.1) } // three seconds
+    let line = "fell to ${percent(low)} kbps, ${percent(p.video)} three seconds later"
+    let _ = dbg(line)
+    assert p.video > low * 1.5 || p.video > 10.0
+}
+
+test "quality stays at the top on a fast link, and comes back" {
+    let p = start(25.0)
+    for i in 0u64..500u64 { quality(mut p, if i % 25u64 == 0u64 { 120.0 } else { 3.0 }, 20.0, 1.1) }
+    assert p.video == 25.0
+    for _i in 0u64..40u64 { quality(mut p, 90.0, 4.0, 1.1) }
+    assert p.video < 5.0
+    let n = 0u64
+    while p.video < 24.9 && n < 1000u64 {
+        step(mut p, 0.0, p.video)
+        quality(mut p, 2.0, p.video, 1.1)
+        n = n + 1u64
+    }
+    let took = "back to full quality after ${n / 5u64} s"
+    let _ = dbg(took)
+    assert n < 400u64
 }

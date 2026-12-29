@@ -83,7 +83,14 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
         let t = nowMS(), sent = Double(pacedBytes) / 125 / max(20, t - pacedAt); pacedBytes = 0; pacedAt = t // Mbps
         linkRate = pace_step(&pace, now, min(sent, 1000)); if now > 0.12 { badReports += 1 }; slowest = min(slowest, linkRate)
     }
-    var pace = { var p = pace_Pace(); pace_start(&p); return p }(), pacedBytes = 0, pacedAt = 0.0, badReports = 0, slowest = 240.0
+    /// Sets the picture's quality from how backed up the link is and what gets through, in Mbps.
+    func follow(_ late: Double, _ got: Double) {
+        let v = pace_quality(&pace, late, got, max(1, extra)); linkRate = pace.rate; backedUp = max(backedUp, late); poorest = min(poorest, v)
+        if abs(v - video) > video * 0.04 || (v == Double(mbps) && video != v) { video = v; encodeQ.async { self.setQuality() } }
+    }
+    func setQuality() { if let s = session { VTSessionSetProperty(s, key: kVTCompressionPropertyKey_AverageBitRate, value: Int(video * 1_000_000) as CFNumber) } }
+    var video = Double(mbps), extra = 1.1, backedUp = 0.0, poorest = 1000.0
+    var pace = { var p = pace_Pace(); pace_start(&p, Double(mbps)); return p }(), pacedBytes = 0, pacedAt = 0.0, badReports = 0, slowest = 240.0
     var peer: sockaddr_in?, sealer: Sealer?, heard = 0.0, hellos: [Data: Double] = [:]
     var session: VTCompressionSession?, stream: SCStream?, lastPicture: CVPixelBuffer?
     var frame: UInt32 = 0, sentPackets: [UInt32: [Data]] = [:], wantKey = true
@@ -107,7 +114,7 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
             let me = Curve25519.KeyAgreement.PrivateKey(), reply = Hello.host(me, answering: p, key)
             guard let s = Hello.keys(me, Data(body.dropFirst().prefix(32)), p, reply, key, isHost: true) else { return }
             releaseAll()
-            lock.lock(); peer = from; sealer = s; heard = nowMS(); wantKey = true; applied = 0; sentPackets = [:]; loss = 0.05 /* until the viewer says; the first picture is the worst one to lose part of */; sceneOn = false; restX = 0; restY = 0; lock.unlock(); sendQ.async { pace_start(&self.pace); self.linkRate = 240 }
+            lock.lock(); peer = from; sealer = s; heard = nowMS(); wantKey = true; applied = 0; sentPackets = [:]; loss = 0.05 /* until the viewer says; the first picture is the worst one to lose part of */; sceneOn = false; restX = 0; restY = 0; lock.unlock(); sendQ.async { pace_start(&self.pace, Double(mbps)); self.linkRate = 240; self.video = Double(mbps); self.encodeQ.async { self.setQuality() } }
             udp.send(reply, from)
             print("viewer connected")
             if !serving { DispatchQueue.main.async { self.stream == nil ? self.capture() : self.again() } } // serving waits for the size
@@ -133,7 +140,7 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
                 for i in again { self.repaired[UInt64(f) << 16 | UInt64(i)] = nowMS() }
             }
         case 24: guard let t = r.u64() else { return }; var w = Writer(); w.u8(25); w.u64(t); w.u64(UInt64(nowMS() * 1000)); send(w.d)
-        case 26: if let p = r.u16() { loss = Double(min(p, 500)) / 1000; if let now = r.u16() { sendQ.async { self.adapt(Double(now) / 1000) } } }
+        case 26: if let p = r.u16() { loss = Double(min(p, 500)) / 1000; if let now = r.u16() { let late = r.u16(), got = r.u16(); sendQ.async { self.adapt(Double(now) / 1000); if let late, let got { self.follow(Double(late), Double(got) / 100) } } } }
         case 22: lock.lock(); wantKey = true; lock.unlock(); again()
         case 27: // the viewer's screen, repeated until a picture arrives
             guard serving, let w = r.u16(), let h = r.u16(), let rate = r.u8(), (640...3840).contains(w), (400...2400).contains(h), (30...120).contains(rate) else { return }
@@ -254,7 +261,7 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
     func tidy() {
         lock.lock(); let gone = sealer != nil && nowMS() - heard > 5000; lock.unlock()
         if gone { leave("viewer gone") }
-        if count > 0 { print((flag("settle") ? "settle \(settle.text) ms, " : "") + "sent \(count) fps, capture \(toCapture.text) ms, encode \(toEncode.text) ms, \(size.text) KB, \(udp.bytes / 125_000) Mbps, refused \(udp.refused) (\(udp.lastError)), resent \(resent), limit \(Int(linkRate)) Mbps (lowest \(Int(slowest)), bad \(badReports)), skipped \(held)" + (testing ? ", square drew \(ticks)" : "")); ticks = 0; count = 0; udp.bytes = 0; slowest = linkRate; if selftest { toEncode = Stage(); settle = Stage() } }
+        if count > 0 { print((flag("settle") ? "settle \(settle.text) ms, " : "") + "sent \(count) fps, capture \(toCapture.text) ms, encode \(toEncode.text) ms, \(size.text) KB, \(udp.bytes / 125_000) Mbps, refused \(udp.refused) (\(udp.lastError)), resent \(resent), limit \(Int(linkRate)) Mbps (lowest \(Int(slowest)), bad \(badReports)), picture \(Int(video)) Mbps (lowest \(Int(poorest))), link late \(Int(backedUp)) ms, skipped \(held)" + (testing ? ", square drew \(ticks)" : "")); ticks = 0; count = 0; udp.bytes = 0; slowest = linkRate; poorest = video; backedUp = 0; if selftest { toEncode = Stage(); settle = Stage() } }
     }
 
     func capture(_ tries: Int = 20) {
@@ -285,7 +292,7 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
         // Real-time mode is off on purpose. With it on, an M4's encoder goes from 13 to 23 ms a frame after
         // 5 to 10 seconds of light work and stays there; with it off it held 11 ms in every run.
         for (k, v) in [(kVTCompressionPropertyKey_RealTime, flag("realtime")), (kVTCompressionPropertyKey_AllowFrameReordering, false), (kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality, true),
-                       (kVTCompressionPropertyKey_ExpectedFrameRate, Int(arg("expect") ?? "") ?? hz), (kVTCompressionPropertyKey_AverageBitRate, mbps * 1_000_000), (kVTCompressionPropertyKey_MaxKeyFrameInterval, 1_000_000),
+                       (kVTCompressionPropertyKey_ExpectedFrameRate, Int(arg("expect") ?? "") ?? hz), (kVTCompressionPropertyKey_AverageBitRate, Int(video * 1_000_000)), (kVTCompressionPropertyKey_MaxKeyFrameInterval, 1_000_000),
                        (kVTCompressionPropertyKey_ProfileLevel, "HEVC_Main444_AutoLevel")] as [(CFString, Any)] {
             let r = VTSessionSetProperty(s, key: k, value: v as CFTypeRef); if r != 0 { print("encoder refused \(k): \(r)") }
         }
@@ -306,9 +313,16 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
         var tb = mach_timebase_info_data_t(); mach_timebase_info(&tb)
         let shown = Double(info[.displayTime] as? UInt64 ?? mach_absolute_time()) * Double(tb.numer) / Double(tb.denom) / 1e6
         toCapture.add(nowMS() - shown)
-        lastPicture = px
+        lastPicture = px; pictures += 1
         encode(px)
+        if video < Double(mbps) * 0.95 { polish(pictures, 10) }
     }
+    /// macOS sends nothing while the screen is still, so a picture sent in low quality would stay that way. Send it again a few times, better each time.
+    /// Goes by number and never holds on to the picture: macOS has only four to give, and stops capturing when they are all kept.
+    func polish(_ number: Int, _ more: Int) {
+        encodeQ.asyncAfter(deadline: .now() + .milliseconds(100)) { if more > 0, self.pictures == number { self.again(); self.polish(number, more - 1) } }
+    }
+    var pictures = 0
     func again() { encodeQ.async { if let p = self.lastPicture { self.encode(p) } } } // a still screen sends no new pictures by itself
     func encode(_ px: CVPixelBuffer) {
         guard let session else { return }
@@ -360,7 +374,7 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
         let out = all + spares, bytes = out.reduce(0) { $0 + $1.count }
         lock.lock(); waiting += bytes; lock.unlock()
         sendQ.async {
-            if isKey { self.newestKey = id }
+            if isKey { self.newestKey = id }; self.extra = self.extra * 0.98 + 0.02 * Double(bytes) / Double(max(1, body.d.count))
             self.paced(out)
             self.lock.lock(); self.waiting -= bytes; self.lock.unlock()
         }

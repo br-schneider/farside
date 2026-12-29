@@ -77,7 +77,7 @@ final class Viewer {
             pictured = false; heard = nowMS(); joined = heard; if predict { drawQ.async { self.guess.forget() } }; sealer = s; if clip != nil { let old = sound; sound = SoundIn(); old?.stop(); DispatchQueue.main.async { self.clip?.reset(offer: true) } }; send(Data([23])); if talk { print("connected") }; return
         }
         guard let m = sealer?.open(p) else { return }
-        heard = nowMS()
+        heard = nowMS(); let size = p.count
         if heard < deaf { dropped += 1; return }
         if lose > 0, Double.random(in: 0..<100) < lose { dropped += 1; return }
         if narrow > 0 { // stands in for a link that drops what doesn't fit in its queue, so bursts hurt and steady traffic doesn't
@@ -85,6 +85,7 @@ final class Viewer {
             if queued + Double(p.count) > 128_000 { dropped += 1; return }
             queued += Double(p.count)
         }
+        came += size
         if sealer!.latest <= mark { older += 1 } else { arrived += 1 }
         var r = Reader(m)
         switch r.u8() {
@@ -115,7 +116,7 @@ final class Viewer {
         case 25: // clock difference, from the quickest round trip lately
             guard let t = r.u64(), let h = r.u64() else { return }
             let now = nowMS(), trip = now - Double(t) / 1000; trips.add(trip); lastTrip = trip
-            if trip < bestTrip { bestTrip = trip; ahead = Double(h) / 1000 - (now - trip / 2) } else { bestTrip += 0.02 }
+            if trip < bestTrip { bestTrip = trip; ahead = Double(h) / 1000 - (now - trip / 2) } else { bestTrip += 0.002 }; lock.lock(); quickest = min(quickest, trip); lock.unlock()
         case 30: DispatchQueue.main.async { self.clip?.arrived(&r) }
         case 31: DispatchQueue.main.async { self.clip?.answered(&r) }
         case 32: sound?.arrived(&r)
@@ -139,7 +140,7 @@ final class Viewer {
     }
     /// The quickest round trip lately, and how late packets arrive when the way here shuffles them, in ms.
     var away: Double { bestTrip < 1e8 ? bestTrip : lastTrip }
-    var shuffle = 0.0
+    var shuffle = 0.0, came = 0, cameAt = 0.0, quickest = 1e9 // bytes since the last report, and the quickest round trip since
     func mend(_ q: Partial, _ b: Int) {
         guard let s = q.spares[b], q.missing > 0 else { return }
         let end = min(b + Spare.block, q.parts.count)
@@ -187,7 +188,7 @@ final class Viewer {
         for a in ask { send(a) }
         if stuck, !(coming.map { t - $0.value.last < 150 } ?? false), t - askedKey > max(300, lastTrip * 3) { askedKey = t; send(Data([22])) }
         if resend, n % 3 == 0 { flush() }
-        if n % 50 == 0 { var w = Writer(); w.u8(24); w.u64(UInt64(t * 1000)); send(w.d) }
+        if n % 5 == 0 { var w = Writer(); w.u8(24); w.u64(UInt64(t * 1000)); send(w.d) }
         // Loss, from the gaps in packet numbers; quick to rise, slow to fall. Counted 60 ms after the last of them, so that packets which are only out of order can still come.
         if n % 50 == 10, let top = sealer?.newest { older = arrived; arrived = 0; mark = top }
         if n % 50 == 25, mark > 0 {
@@ -195,7 +196,10 @@ final class Viewer {
             if sent > 20 { let now = max(0, 1 - got / sent); loss = now > loss ? loss * 0.5 + now * 0.5 : loss * 0.9 + now * 0.1 }
             // From far away a resend takes too long to go unnoticed, so ask for more spare packets instead, and for a few even before anything is lost.
             let want = away > 60 ? min(0.4, loss * 1.6 + 0.004) : loss
-            var w = Writer(); w.u8(26); w.u16(Int(want * 1000)); w.u16(Int(sent > 20 ? max(0, 1 - got / sent) * 1000 : 0)); send(w.d)
+            var w = Writer(); w.u8(26); w.u16(Int(want * 1000)); w.u16(Int(sent > 20 ? max(0, 1 - got / sent) * 1000 : 0))
+            // How backed up the link is: how much longer than usual even the quickest round trip took. And what arrived, in hundredths of Mbps.
+            lock.lock(); let late = quickest < 1e8 && bestTrip < 1e8 ? max(0, quickest - bestTrip - shuffle / 2) : 0; quickest = 1e9; lock.unlock()
+            w.u16(Int(min(late, 60_000))); w.u16(Int(min(65_000, Double(came) / 1.25 / max(20, t - cameAt)))); came = 0; cameAt = t; send(w.d)
         }
         if n % 125 == 0 { send(Data([23])) }
         if predict, n % 100 == 0 { send(Data([34])) }

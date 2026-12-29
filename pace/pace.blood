@@ -12,14 +12,23 @@ pub struct Pace {
     carried: f64
     /// The last 16 reports, newest in the lowest bit: 1 for a bad one.
     history: u32
+    /// Reports to sit out after lowering the quality, because the effect takes a while to show.
+    rest: u32
+    /// What the picture itself may use, in Mbps, and the most it ever may.
+    video: f64
+    best: f64
+    /// How backed up the link was at the last report, in ms.
+    queue: f64
+    /// What the link carried when it was last backed up, in Mbps. 0 if it never was.
+    room: f64
 }
 
 pub const FASTEST: f64 = 240.0
-pub const SLOWEST: f64 = 15.0
+pub const SLOWEST: f64 = 6.0
 /// Ordinary bad Wi-Fi loses a few percent. An overflowing queue, or a pause, loses far more.
 const BAD: f64 = 0.12
 
-pub fn start() -> Pace { Pace { rate: FASTEST, goal: FASTEST, carried: 0.0, history: 0u32 } }
+pub fn start(best: f64) -> Pace { Pace { rate: FASTEST, goal: FASTEST, carried: 0.0, history: 0u32, rest: 0u32, video: best, best: best, queue: 0.0, room: 0.0 } }
 
 /// `lost`: the share lost since the last report. `sent`: what was sent in that time, in Mbps.
 pub fn step(mut p: Pace, lost: f64, sent: f64) {
@@ -49,8 +58,37 @@ pub fn step(mut p: Pace, lost: f64, sent: f64) {
     p.rate = std.num.max(p.rate * 0.6, SLOWEST)
 }
 
+/// Lowers the picture's quality when the link is backed up, before it has to drop anything, and raises it again slowly.
+/// `queue`: how much longer than usual packets take, in ms, at best over the last report. `got`: what arrived, in Mbps.
+/// `extra`: everything sent for each byte of picture, so 1.2 with a fifth more in spare packets.
+pub fn quality(mut p: Pace, queue: f64, got: f64, extra: f64) {
+    let twice = queue > 30.0 && p.queue > 15.0 // a single late report is only Wi-Fi catching its breath
+    p.queue = queue
+    if p.rest > 0u32 { p.rest = p.rest - 1u32 }
+    // While it is backed up, what arrives is what the link can carry. One low report may only be a lull, so forget slowly.
+    if twice { p.room = std.num.max(got, p.room * 0.85) }
+    if twice && p.rest == 0u32 {
+        // Stay under that, so that it drains.
+        p.video = std.num.max(std.num.min(p.video * 0.9, p.room * 0.8 / extra), p.video * 0.5)
+        p.rate = std.num.min(p.rate, std.num.max(p.room * 1.2, SLOWEST))
+        p.goal = p.rate
+        p.rest = 5u32
+    } else if queue < 12.0 && p.rest == 0u32 {
+        // Quickly back to what it is known to carry, then feel for more.
+        let known = p.room * 0.65 / extra
+        p.video = if p.video < known { std.num.min(p.video * 1.15, known) } else { p.video * (if got > p.video * extra * 0.5 { 1.03 } else { 1.015 }) }
+    }
+    p.video = std.num.max(std.num.min(p.video, std.num.min(p.best, p.rate * 0.8 / extra)), std.num.min(p.best, 2.0))
+}
+
 @export("pace_start")
-pub fn c_start(mut p: Pace) { p = start() }
+pub fn c_start(mut p: Pace, best: f64) { p = start(best) }
+
+@export("pace_quality")
+pub fn c_quality(mut p: Pace, queue: f64, got: f64, extra: f64) -> f64 {
+    quality(mut p, queue, got, extra)
+    p.video
+}
 
 @export("pace_step")
 pub fn c_step(mut p: Pace, lost: f64, sent: f64) -> f64 {

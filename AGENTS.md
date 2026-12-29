@@ -233,7 +233,7 @@ On the real link, with 5% loss and 0.4 s of silence in every 1.5 s, five flicks 
 - 1.5% loss: 113 to 117 pictures a second. Longest gap 29, 38 and 258 ms.
 - 2% loss and 12 ms jitter: 98 to 102 a second. Longest gap 40, 40 and 315 ms.
 - 5% loss and 12 ms jitter: 99 to 119 a second in three runs, longest gap 36 to 64 ms. A fourth froze for 3.6 s while the Wi-Fi itself lost thousands of packets.
-- 30 Mbps link with 2% loss and jitter (before the last two fixes): 61 a second, three freezes, the longest 1.5 s. The sender skips pictures when the link is too slow, but never lowers their quality. **Not fixed.**
+- Slow links: next section.
 
 A picture takes about 140 to 150 ms to get here, and an answer to input 250 ms: distance can't be repaired.
 
@@ -244,6 +244,23 @@ What changed, nearly all in the viewer:
 - The first picture is sent with spares for 5% loss, before anything is known about the link.
 
 With good Wi-Fi the old viewer also managed 119 a second at 5% in one run, so the gain is fewer bad runs and far fewer resends, not a higher best case.
+
+### Slow links, simulated, mini to MacBook, 2026-12-28
+
+The viewer times a round trip every 20 ms and reports how much longer than usual even the quickest took, and how much arrived. When the link backs up twice in a row the sender lowers the picture's bit rate to fit what gets through, then climbs back. The rule is `quality` in `pace/pace.blood`, tested there against simulated links. Same moving page and relay as above, one 9-second run each, pictures a second:
+
+| Link | Before | After |
+| --- | --- | --- |
+| 30 Mbps, 240 ms, 2% loss, jitter | 78, longest gap 1.2 s | 111, longest gap 0.4 s |
+| 15 Mbps, nearby | 12, 455 ms behind | 117, 37 ms behind |
+| 8 Mbps, nearby | 1, longest gap 4.3 s | 117, 53 ms behind, longest gap 0.13 s |
+
+The price is a softer picture while things move. macOS sends nothing while the screen is still, so the sender repeats a still picture up to ten times, a tenth of a second apart. `bench/still-page.swift`: 2.5 s after stopping, the average error at 15 Mbps was 1.9 (of 255) without that, 0.6 to 1.0 with it, against 0.3 to 0.5 at full quality.
+
+- Never hold on to a captured picture in a timer: ScreenCaptureKit has four, and capture fell to 37 a second when they were all kept.
+- The quality sometimes drops on the full-speed link too, when Wi-Fi backs up or just after connecting, and takes several seconds to return.
+
+**Connecting keeps the controlled Mac busy, not fixed.** Adding and removing the virtual display makes macOS's `AmbientDisplayAgent` use 5 to 8 cores for about 6 s after connecting and 20 s after leaving, and its colour services about one core for at least the first 20 s. Leave a pause between test runs, or they slow each other down.
 
 ### Not covered yet
 
