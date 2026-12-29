@@ -366,8 +366,8 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
         var spares: [Data] = []
         if loss > 0.002 {
             for b in stride(from: 0, to: n, by: Spare.block) {
-                let part = (b..<min(b + Spare.block, n)).map { Data(body.d[($0 * chunk)..<min(($0 + 1) * chunk, body.d.count)]) }
-                let m = min(32, Int((Double(part.count) * loss * 3).rounded(.up)) + 1)
+                let part = body.d[(b * chunk)..<min((b + Spare.block) * chunk, body.d.count)], k = min(Spare.block, n - b)
+                let m = min(Spare.most, Int((Double(k) * loss * 3).rounded(.up)) + 1)
                 for (j, d) in Spare.make(part, m).enumerated() { var w = Writer(); w.u8(13); w.u32(id); w.u16(n); w.u8(isKey ? 1 : 0); w.u64(UInt64(t * 1000)); w.u16(b); w.u8(UInt8(j)); w.u16(body.d.count - (n - 1) * chunk); w.d.append(d); spares.append(w.d) }
             }
         }

@@ -1,0 +1,85 @@
+namespace spare
+
+test "one over a number times the number is one" {
+    for a in 1u64..256u64 { assert mul(a.to_u8(), inv(a.to_u8())) == 1u8 }
+}
+
+test "the quick way matches the plain way, short last packet included" {
+    for len in [1u64, 63u64, 1150u64, 1151u64, 9000u64, 73600u64] {
+        let data: Vec<u8> = Vec.new()
+        let x: u64 = len
+        for _ in 0u64..len {
+            x = (x * 1103515245u64 + 12345u64) % 2147483648u64
+            data.push((x / 65536u64 % 256u64).to_u8())
+        }
+        let out: Vec<u8> = Vec.new()
+        for _ in 0u64..(5u64 * CHUNK) { out.push(1u8) }
+        assert make(data, 5u32, mut out) == 1
+        for j in 0u64..5u64 {
+            for at in 0u64..CHUNK {
+                let want: u8 = 0u8
+                let i: u64 = 0u64
+                while i * CHUNK + at < len {
+                    want = want ^ mul(inv((128u64 + j).to_u8() ^ i.to_u8()), data[i * CHUNK + at])
+                    i = i + 1u64
+                }
+                assert out[j * CHUNK + at] == want
+            }
+        }
+    }
+}
+
+fn noise(len: u64) -> Vec<u8> {
+    let v: Vec<u8> = Vec.new()
+    let x: u64 = len + 7u64
+    for _ in 0u64..len {
+        x = (x * 1103515245u64 + 12345u64) % 2147483648u64
+        v.push((x / 65536u64 % 256u64).to_u8())
+    }
+    v
+}
+
+test "any spares bring back any lost packets" {
+    for lost in [1u64, 2u64, 5u64, 17u64, 32u64] {
+        for n in [32u64, 41u64, 64u64] {
+            let data = noise(n * CHUNK)
+            let made: Vec<u8> = noise(MOST * CHUNK)
+            assert make(data, 32u32, mut made) == 1
+            // Lose packets spread over the block, and use the last spares, in backwards order.
+            let have: Vec<u8> = Vec.new()
+            let torn: Vec<u8> = Vec.new()
+            let gone: Vec<u8> = Vec.new()
+            let k: u64 = 0u64
+            for i in 0u64..n {
+                let hole = k < lost && i == k * n / lost
+                if hole { k = k + 1u64 }
+                have.push(if hole { 0u8 } else { 1u8 })
+                for b in 0u64..CHUNK {
+                    torn.push(if hole { 0u8 } else { data[i * CHUNK + b] })
+                    if hole { gone.push(data[i * CHUNK + b]) }
+                }
+            }
+            let which: Vec<u8> = Vec.new()
+            let spares: Vec<u8> = Vec.new()
+            for r in 0u64..lost {
+                let j = MOST - 1u64 - r
+                which.push(j.to_u8())
+                for b in 0u64..CHUNK { spares.push(made[j * CHUNK + b]) }
+            }
+            let out: Vec<u8> = noise(lost * CHUNK)
+            assert rebuild(torn, have, spares, which, mut out) == 1
+            assert out == gone
+        }
+    }
+}
+
+test "nonsense is refused" {
+    let data = noise(3u64 * CHUNK)
+    let out = noise(2u64 * CHUNK)
+    let spares = noise(2u64 * CHUNK)
+    assert rebuild(data, [0u8, 0u8, 1u8], spares, [4u8, 4u8], mut out) == 0 // the same spare twice
+    assert rebuild(data, [0u8, 1u8, 1u8], spares, [0u8, 1u8], mut out) == 0 // more spares than holes
+    assert rebuild(data, [0u8, 0u8, 0u8], spares, [0u8, 1u8], mut out) == 0 // more holes than spares
+    assert rebuild(data, [0u8, 0u8, 1u8], spares, [0u8, 200u8], mut out) == 0
+    assert make(data, 3u32, mut out) == 0
+}

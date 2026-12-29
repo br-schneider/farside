@@ -1,0 +1,175 @@
+namespace spare
+
+/// Spare packets that stand in for lost ones: Reed-Solomon over the field with 256 elements, Cauchy matrix.
+/// A block has up to BLOCK data packets of CHUNK bytes and up to MOST spares. With k data packets, any k of them all rebuild it.
+pub const CHUNK: u64 = 1150
+pub const BLOCK: u64 = 64
+pub const MOST: u64 = 32
+
+/// Doubles a value in the field with 256 elements that Reed-Solomon codes use.
+@inline(always)
+fn twice(a: u8) -> u8 {
+    let w = a.to_u32() * 2u32
+    if w > 255u32 { (w ^ 0x11du32).to_u8() } else { w.to_u8() }
+}
+
+pub fn mul(a: u8, b: u8) -> u8 {
+    let x = a
+    let y = b
+    let r: u8 = 0u8
+    while y != 0u8 {
+        if y & 1u8 != 0u8 { r = r ^ x }
+        x = twice(x)
+        y = y >> 1u8
+    }
+    r
+}
+
+/// a to the power 254, which is one over a.
+pub fn inv(a: u8) -> u8 {
+    let r: u8 = 1u8
+    let p = a
+    for _ in 0u64..7u64 {
+        p = mul(p, p)
+        r = mul(r, p)
+    }
+    r
+}
+
+/// For each of the 256 factors: what it makes of the 16 low halves of a byte, then of the 16 high halves. Worked out by the compiler.
+const TABLES: [u8; 8192] = tables()
+const INVERSE: [u8; 256] = inverses()
+
+fn tables() -> [u8; 8192] {
+    let t: [u8; 8192] = [0u8; 8192]
+    for c in 0u64..256u64 {
+        for k in 0u64..16u64 {
+            t[c * 32u64 + k] = mul(c.to_u8(), k.to_u8())
+            t[c * 32u64 + 16u64 + k] = mul(c.to_u8(), (k * 16u64).to_u8())
+        }
+    }
+    t
+}
+
+fn inverses() -> [u8; 256] {
+    let t: [u8; 256] = [0u8; 256]
+    for a in 1u64..256u64 { t[a] = inv(a.to_u8()) }
+    t
+}
+
+/// Multiplies packets by one factor each and adds them up: the first `whole` packets of `data`, then `last`. `row` says where in
+/// TABLES each factor starts.
+fn mix(data: [u8], whole: u64, last: [u8; 1150], row: [u64; 65], mut out: [u8], start: u64) {
+    let low = std.simd.u8x16.splat(15u8)
+    let at: u64 = 0u64
+    while at < CHUNK {
+        let c = if at + 64u64 > CHUNK { CHUNK - 64u64 } else { at } // the last step overlaps the one before
+        let a0 = std.simd.u8x16.splat(0u8)
+        let a1 = a0
+        let a2 = a0
+        let a3 = a0
+        for i in 0u64..whole {
+            let tl = std.simd.u8x16.load(TABLES, row[i])
+            let th = std.simd.u8x16.load(TABLES, row[i] + 16u64)
+            let p = i * CHUNK + c
+            a0 = a0 ^ times(tl, th, low, std.simd.u8x16.load(data, p))
+            a1 = a1 ^ times(tl, th, low, std.simd.u8x16.load(data, p + 16u64))
+            a2 = a2 ^ times(tl, th, low, std.simd.u8x16.load(data, p + 32u64))
+            a3 = a3 ^ times(tl, th, low, std.simd.u8x16.load(data, p + 48u64))
+        }
+        let tl = std.simd.u8x16.load(TABLES, row[whole])
+        let th = std.simd.u8x16.load(TABLES, row[whole] + 16u64)
+        a0 = a0 ^ times(tl, th, low, std.simd.u8x16.load(last, c))
+        a1 = a1 ^ times(tl, th, low, std.simd.u8x16.load(last, c + 16u64))
+        a2 = a2 ^ times(tl, th, low, std.simd.u8x16.load(last, c + 32u64))
+        a3 = a3 ^ times(tl, th, low, std.simd.u8x16.load(last, c + 48u64))
+        let o = start + c
+        std.simd.u8x16.store(a0, mut out, o)
+        std.simd.u8x16.store(a1, mut out, o + 16u64)
+        std.simd.u8x16.store(a2, mut out, o + 32u64)
+        std.simd.u8x16.store(a3, mut out, o + 48u64)
+        at = at + 64u64
+    }
+}
+
+/// Writes the spares for one block: `data` is its packets end to end, only the last may be short. `out` holds m whole packets.
+@export("spare_make")
+pub fn make(data: [u8], m: u32, mut out: [u8]) -> i32 {
+    let n = (data.len() + CHUNK - 1u64) / CHUNK
+    let count = m.to_u64()
+    if n == 0u64 || n > BLOCK || count > MOST || out.len() != count * CHUNK { return 0 }
+    let whole = n - 1u64
+    let last: [u8; 1150] = [0u8; 1150]
+    for i in 0u64..(data.len() - whole * CHUNK) { last[i] = data[whole * CHUNK + i] }
+    let row: [u64; 65] = [0u64; 65]
+    for j in 0u64..count {
+        for i in 0u64..n { row[i] = INVERSE[(128u64 + j) ^ i].to_u64() * 32u64 }
+        mix(data, whole, last, row, mut out, j * CHUNK)
+    }
+    1
+}
+
+/// Rebuilds the missing packets of one block. `data` holds all its packets at full length, `have` is 0 for a missing one,
+/// `spares` holds as many spare packets as are missing and `which` their numbers. `out` gets the missing packets in order.
+@export("spare_rebuild")
+pub fn rebuild(data: [u8], have: [u8], spares: [u8], which: [u8], mut out: [u8]) -> i32 {
+    let n = have.len()
+    let e = which.len()
+    if n == 0u64 || n > BLOCK || e == 0u64 || e > MOST { return 0 }
+    if data.len() != n * CHUNK || spares.len() != e * CHUNK || out.len() != e * CHUNK { return 0 }
+    let hole: [u64; 32] = [0u64; 32]
+    let found: u64 = 0u64
+    for i in 0u64..n {
+        if have[i] == 0u8 {
+            if found == e { return 0 }
+            hole[found] = i
+            found = found + 1u64
+        }
+    }
+    if found != e { return 0 }
+    for r in 0u64..e {
+        if which[r] >= 128u8 { return 0 }
+        for k in 0u64..r { if which[k] == which[r] { return 0 } }
+    }
+    // Take what arrived out of each spare, which leaves a mix of only the missing packets.
+    let left: [u8; 36800] = [0u8; 36800]
+    let last: [u8; 1150] = [0u8; 1150]
+    let row: [u64; 65] = [0u64; 65]
+    for r in 0u64..e {
+        for i in 0u64..n { row[i] = if have[i] == 0u8 { 0u64 } else { INVERSE[(128u64 + which[r].to_u64()) ^ i].to_u64() * 32u64 } }
+        row[n] = 32u64 // times one
+        for b in 0u64..CHUNK { last[b] = spares[r * CHUNK + b] }
+        mix(data, n, last, row, mut left, r * CHUNK)
+    }
+    // Undo that mix. A Cauchy matrix has a ready formula for its inverse, so there is nothing to solve.
+    for b in 0u64..CHUNK { last[b] = left[(e - 1u64) * CHUNK + b] }
+    for h in 0u64..e {
+        let y = hole[h]
+        for r in 0u64..e {
+            let x = 128u64 + which[r].to_u64()
+            let over: u8 = 1u8
+            let under: u8 = (x ^ y).to_u8()
+            for k in 0u64..e {
+                let xk = 128u64 + which[k].to_u64()
+                over = quick(quick(over, (x ^ hole[k]).to_u8()), (xk ^ y).to_u8())
+                if k != r { under = quick(under, (x ^ xk).to_u8()) }
+                if k != h { under = quick(under, (y ^ hole[k]).to_u8()) }
+            }
+            row[r] = quick(over, INVERSE[under.to_u64()]).to_u64() * 32u64
+        }
+        mix(left, e - 1u64, last, row, mut out, h * CHUNK)
+    }
+    1
+}
+
+/// `mul` by looking it up.
+@inline
+fn quick(a: u8, b: u8) -> u8 {
+    let t = a.to_u64() * 32u64
+    TABLES[t + (b & 15u8).to_u64()] ^ TABLES[t + 16u64 + (b >> 4u8).to_u64()]
+}
+
+@inline(always)
+fn times(tl: simd<u8, 16>, th: simd<u8, 16>, low: simd<u8, 16>, x: simd<u8, 16>) -> simd<u8, 16> {
+    std.simd.u8x16.swizzle(tl, x & low) ^ std.simd.u8x16.swizzle(th, x >> std.simd.u8x16.splat(4u8))
+}

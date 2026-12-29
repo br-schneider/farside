@@ -1,6 +1,6 @@
 # Working on this project
 
-A small, fast replacement for Apple's Screen Sharing app, written in Blood. Read `README.md` first. `AGENTS.local.md`, if present, has machine-specific notes and is never committed.
+A small, fast replacement for Apple's Screen Sharing app, partly written in Blood. Read `README.md` first. `AGENTS.local.md`, if present, has machine-specific notes and is never committed.
 
 It started as a test of whether Blood can do the job; `main.blood`, `shim.m` and `test.sh` at the top level are that playback test. If Blood turns out to be the wrong tool, the same app in Swift is still worth building.
 
@@ -119,7 +119,7 @@ Where the time goes in the last row (medians): encode 11 ms, captured to fully r
 | 5% loss, resends only | median 75 ms, p95 181 | median 84 ms, p95 132 | 51 |
 | 5% loss, with spare packets | median 60 ms, p95 90 | median 49 ms, p95 62 | 110 |
 
-`fast/spare.swift` rebuilds lost packets from spares (Reed-Solomon); the sender adds them only when the viewer reports loss. 
+`spare/` rebuilds lost packets from spares (Reed-Solomon, in Blood; `fast/spare.swift` hands it the packets); the sender adds them only when the viewer reports loss. 
 **Apple's app on the same 120 test**, High Performance, two runs of 25 trials back to back: still screen median 48 then 64 ms, moving screen 52 then 61 ms, 60.0 and 59.7 new pictures a second of 120 sent. So on delay the two apps are level: Apple's own spread covers ours. The frame rate difference is real and repeated.
 
 **Both apps with 5% of packets really dropped** (`bench/badnet.sh`, on the viewing Mac, random loss on everything arriving from the mini; ping confirmed 5.0% before and 4.5% after). Two runs of 20 trials each, square drawing at 120:
@@ -267,6 +267,20 @@ The price is a softer picture while things move. macOS sends nothing while the s
 - Keeping one virtual display and only switching which screen leads: about 27 to connect and 28 to leave. Too small a gain for a display that never goes away.
 
 Not checked: whether Apple's own High Performance mode, which also adds a display, costs the same.
+
+### Lost-packet repair in Blood (`spare/`), 2026-12-28
+
+Same packets as the Swift it replaced: 4,000 random blocks and losses gave identical results. Median time on the mini to make the spares for one picture at 5% loss, measured before it went into the app:
+
+| Picture | First Swift version | Blood | Swift with the same method |
+| --- | --- | --- | --- |
+| 10 KB | about 0.05 ms | about 0.002 ms | about 0.002 ms |
+| 35 KB | 0.12 ms | 0.005 ms | 0.005 ms |
+| 400 KB | 2.3 ms | 0.09 ms | 0.09 ms |
+
+The gain is the method (16 bytes at a time, from tables the compiler works out), not the language. It saves about 2 ms on a full-screen picture on a lossy link and next to nothing otherwise, so don't claim the app feels faster for it. Rebuilding 3 lost packets of 64 went from 0.10 to 0.012 ms (MacBook, copying included).
+
+In the app, 9-second runs, simulated loss: 5% nearby 119.5 pictures a second, longest gap 72 ms; 2% at 240 ms with jitter 120, 27 ms; 5% at 240 ms with jitter 120, 24 ms.
 
 ### Not covered yet
 

@@ -21,3 +21,4 @@
 @end
 #include "../predict/build/predict.h"
 #include "../pace/build/pace.h"
+#include "../spare/build/spare.h"

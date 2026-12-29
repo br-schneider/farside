@@ -1,6 +1,6 @@
 # Mac screen sharing
 
-A small, fast alternative to Apple's Screen Sharing app. The window, the speed control and the scroll prediction (off by default) are written in [Blood](https://blood-lang.org); the rest is Objective-C and Swift. It connects to the screen sharing server already built into macOS, so there is nothing to install on the Mac you are controlling.
+A small, fast alternative to Apple's Screen Sharing app. The window, the speed control, the repair of lost packets and the scroll prediction (off by default) are written in [Blood](https://blood-lang.org); the rest is Objective-C and Swift. It connects to the screen sharing server already built into macOS, so there is nothing to install on the Mac you are controlling.
 
 **Early and experimental.** It connects, shows the screen, and sends keyboard, mouse and scroll. It has been used against one Mac mini running macOS 27.3.1.
 

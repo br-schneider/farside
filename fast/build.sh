@@ -19,11 +19,13 @@ export PATH="$HOME/.blood/bin:$PATH"; mkdir -p ../predict/build
 (cd ../predict && blood build predict --opt 3 --emit staticlib --rt-prefix predict_rt --emit-header build/predict.h -o build/libpredict.a >/dev/null)
 P=../predict/build/libpredict.a
 mkdir -p ../pace/build; (cd ../pace && blood build pace --opt 3 --emit staticlib --rt-prefix pace_rt --emit-header build/pace.h -o build/libpace.a >/dev/null)
+mkdir -p ../spare/build; (cd ../spare && blood build spare --opt 3 --emit staticlib --rt-prefix spare_rt --emit-header build/spare.h -o build/libspare.a >/dev/null)
+R=../spare/build/libspare.a
 A="build/Fast Screen Host.app"; mkdir -p "$A/Contents/MacOS" build/h build/v
 cp Info.plist "$A/Contents/"; cp host.swift build/h/main.swift; cp viewer.swift build/v/main.swift
-swiftc -O -swift-version 5 -suppress-warnings -import-objc-header private.h link.swift share.swift spare.swift scene.swift build/h/main.swift ../pace/build/libpace.a -o "$A/Contents/MacOS/host" -Xlinker -undefined -Xlinker dynamic_lookup & a=$!
-swiftc -O -swift-version 5 -suppress-warnings -import-objc-header private.h link.swift share.swift spare.swift ahead.swift player.swift build/v/main.swift $P -o build/viewer & b=$!
-mkdir -p ../app/lib; swiftc -O -swift-version 5 -suppress-warnings -target arm64-apple-macos15.0 -import-objc-header private.h -emit-library -module-name fast link.swift share.swift spare.swift ahead.swift player.swift embed.swift $P -o ../app/lib/libfast.dylib -Xlinker -install_name -Xlinker @rpath/libfast.dylib & c=$!
+swiftc -O -swift-version 5 -suppress-warnings -import-objc-header private.h link.swift share.swift spare.swift scene.swift build/h/main.swift ../pace/build/libpace.a $R -o "$A/Contents/MacOS/host" -Xlinker -undefined -Xlinker dynamic_lookup & a=$!
+swiftc -O -swift-version 5 -suppress-warnings -import-objc-header private.h link.swift share.swift spare.swift ahead.swift player.swift build/v/main.swift $P $R -o build/viewer & b=$!
+mkdir -p ../app/lib; swiftc -O -swift-version 5 -suppress-warnings -target arm64-apple-macos15.0 -import-objc-header private.h -emit-library -module-name fast link.swift share.swift spare.swift ahead.swift player.swift embed.swift $P $R -o ../app/lib/libfast.dylib -Xlinker -install_name -Xlinker @rpath/libfast.dylib & c=$!
 wait $a; wait $b; wait $c
 security unlock-keychain -p "$(cat "$C/signing-password")" "$K"
 codesign --force --keychain "$K" -s "Fast Screen Host (local)" "$A"

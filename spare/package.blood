@@ -1,0 +1,5 @@
+Package {
+    name: "spare"
+    toolchain: "0.0.26"
+    ffi: Ffi { symbols: ["spare_*"] }
+}
