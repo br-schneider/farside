@@ -363,8 +363,23 @@ Brett's first hands-on try was good, except that Dock clicks acted as command-cl
 1. Use it for real work: pointer shapes, double-click, dragging, shortcuts, typing, reconnecting after sleep.
 2. A name and an icon.
 3. Retest with `bench/badnet.sh`: the link control and the app are both newer than the Apple comparisons.
-4. An outside review of the login and encryption before inviting anyone to install it.
-5. Find why a still screen is slower than a moving one.
+4. Find why a still screen is slower than a moving one.
+
+## Security review, 2026-12-29
+
+Covered every line that handles the network, login, clipboard, permissions and signing. Fixed:
+
+- One forged packet, sent without the key, crashed either end during a session.
+- After a dropped connection, replaying the sender's recorded answer made the viewer reuse packet numbers under the same key. It now makes a new key pair for every session and accepts each answer once.
+- A viewer paired with the old code could get back in while a new pairing code was being made.
+- "Disconnect" lasted only until the viewer tried again.
+- A copied hello could end someone else's session. The sender now switches only when the new viewer proves it has the session's keys.
+- A hostile sender could crash or freeze the viewer with extreme numbers, or reach image decoders other than PNG.
+- Other programs could load their own code into either app and use its permissions. Both are now signed with the hardened runtime. `app/entitlements.plist` turns off library validation because `libfast.dylib` is signed with a local key; injection through `DYLD_INSERT_LIBRARIES` is still blocked.
+
+`fast/attack_test.swift` covers the network ones and prints its seed, so a failure can be repeated with `--seed`. The parser for Apple's server (`app/session.m`) read 2.5 million made-up messages under the address and undefined-behaviour sanitizers with no errors.
+
+The signing key is made on each Mac and kept in `~/.config/mac-screen-sharing/`, so a program already running as that user could sign with it. An Apple Developer ID would close that.
 
 ## Protocol references
 

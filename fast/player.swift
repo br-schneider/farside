@@ -10,9 +10,9 @@ final class Partial { var parts: [Data?], missing: Int, isKey = false, stamp: UI
 /// The viewing end: receives, repairs, decodes and draws into `layer`. Used by the app and by the test viewer.
 final class Viewer {
     let key: SymmetricKey, to: sockaddr_in, lose: Double, narrow: Double
-    let udp = UDP(), lock = NSLock(), me = Curve25519.KeyAgreement.PrivateKey(), dev = MTLCreateSystemDefaultDevice()!, layer = CAMetalLayer()
+    let udp = UDP(), lock = NSLock(), dev = MTLCreateSystemDefaultDevice()!, layer = CAMetalLayer()
     lazy var queue = dev.makeCommandQueue()!
-    var pipe: MTLRenderPipelineState!, cache: CVMetalTextureCache?, sealer: Sealer?, hello = Data()
+    var pipe: MTLRenderPipelineState!, cache: CVMetalTextureCache?, link: Sealer?, me = Curve25519.KeyAgreement.PrivateKey(), hello = Data()
     var pending: [UInt32: Partial] = [:], next: UInt32 = 0, askedKey = 0.0, format: CMFormatDescription?, decoder: VTDecompressionSession?
     var unacked: [(UInt32, Data)] = [], seq: UInt32 = 0
     var queued = 0.0, queuedAt = 0.0, joined = 0.0, first = false, toScreen = Stage(), trips = Stage(), bestTrip = 1e9, lastTrip = 10.0, ahead = 0.0, whole = Stage(), decode = Stage(), count = 0, nacks = 0, dropped = 0, mended = 0, arrived = 0, older = 0, lossTop: UInt64 = 0, mark: UInt64 = 0, loss = 0.0, picture = CGSize.zero, sameClock = false
@@ -28,6 +28,9 @@ final class Viewer {
         clip = Clip(board, may: { [unowned self] in self.pictured && may() }) { [unowned self] in self.send($0) }; sound = SoundIn()
         let t = Timer(timeInterval: 0.01, repeats: true) { [unowned self] _ in if self.sealer != nil { self.clip?.tick() } }; RunLoop.main.add(t, forMode: .common); clipTimer = t
     }
+    static let last = UInt32.max - 1000
+    let linkLock = NSLock()
+    var sealer: Sealer? { get { linkLock.lock(); defer { linkLock.unlock() }; return link } set { linkLock.lock(); link = newValue; linkLock.unlock() } }
     var live: Bool { sealer != nil && pictured }
 
     init(key: SymmetricKey, to: sockaddr_in, lose: Double = 0, narrow: Double = 0) {
@@ -47,9 +50,9 @@ final class Viewer {
         pipe = try! dev.makeRenderPipelineState(descriptor: d)
     }
     func start() {
-        hello = Hello.client(me, key)
+        let first = Hello.client(me, key); lock.lock(); hello = first; lock.unlock()
         Thread { Thread.current.qualityOfService = .userInteractive; while !self.closed { while nowMS() < self.held { usleep(500) }; if let (p, _) = self.udp.receive() { autoreleasepool { self.got(p) } } } }.start()
-        udp.send(hello, to)
+        udp.send(first, to)
         let t = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "tick", qos: .userInteractive)); t.schedule(deadline: .now(), repeating: .milliseconds(4), leeway: .microseconds(500))
         var n = 0
         t.setEventHandler { n += 1; self.tick(n) }; t.resume(); timer = t
@@ -72,11 +75,12 @@ final class Viewer {
 
     func got(_ p: Data) {
         if p.first == 2, sealer == nil {
-            guard let body = Hello.check(p, key, over: hello), let s = Hello.keys(me, Data(body.dropFirst()), hello, p, key, isHost: false) else { return }
-            lock.lock(); pending = [:]; next = 0; unacked = []; seq = 0; bestTrip = 1e9; lossTop = 0; mark = 0; older = 0; arrived = 0; loss = 0; cursorShown = 0; cursorID = 0; lock.unlock()
+            lock.lock(); let mine = me, asked = hello; lock.unlock()
+            guard !asked.isEmpty, let body = Hello.check(p, key, over: asked), let s = Hello.keys(mine, Data(body.dropFirst()), asked, p, key, isHost: false) else { return }
+            lock.lock(); hello = Data(); pending = [:]; next = 0; unacked = []; seq = 0; bestTrip = 1e9; lossTop = 0; mark = 0; older = 0; arrived = 0; loss = 0; cursorShown = 0; cursorID = 0; lock.unlock()
             pictured = false; heard = nowMS(); joined = heard; if predict { drawQ.async { self.guess.forget() } }; sealer = s; if clip != nil { let old = sound; sound = SoundIn(); old?.stop(); DispatchQueue.main.async { self.clip?.reset(offer: true) } }; send(Data([23])); if talk { print("connected") }; return
         }
-        guard let m = sealer?.open(p) else { return }
+        guard let link = sealer, let m = link.open(p) else { return }
         heard = nowMS(); let size = p.count
         if heard < deaf { dropped += 1; return }
         if lose > 0, Double.random(in: 0..<100) < lose { dropped += 1; return }
@@ -86,11 +90,11 @@ final class Viewer {
             queued += Double(p.count)
         }
         came += size
-        if sealer!.latest <= mark { older += 1 } else { arrived += 1 }
+        if link.latest <= mark { older += 1 } else { arrived += 1 }
         var r = Reader(m)
         switch r.u8() {
         case 10:
-            guard let f = r.u32(), let i = r.u16(), let n = r.u16(), let k = r.u8(), let ts = r.u64(), n > 0, i < n else { return }
+            guard let f = r.u32(), let i = r.u16(), let n = r.u16(), let k = r.u8(), let ts = r.u64(), n > 0, i < n, f < Viewer.last else { return }
             lock.lock(); defer { lock.unlock() }
             guard f >= next, f < next &+ 600 || next == 0 else { return }
             if i == 0, bestTrip < 1e8 { onTaken?(Double(ts) / 1000 - ahead, nowMS()) }
@@ -104,23 +108,23 @@ final class Viewer {
             mend(q, i / Spare.block * Spare.block)
             drain()
         case 13:
-            guard let f = r.u32(), let n = r.u16(), let k = r.u8(), let ts = r.u64(), let b = r.u16(), let j = r.u8(), let tail = r.u16(), n > 0, b < n, b % Spare.block == 0, j < 64, tail > 0, tail <= Spare.chunk, r.left == Spare.chunk else { return }
+            guard let f = r.u32(), let n = r.u16(), let k = r.u8(), let ts = r.u64(), let b = r.u16(), let j = r.u8(), let tail = r.u16(), n > 0, b < n, b % Spare.block == 0, j < 64, f < Viewer.last, tail > 0, tail <= Spare.chunk, r.left == Spare.chunk else { return }
             lock.lock(); defer { lock.unlock() }
             guard f >= next, f < next &+ 600 || next == 0 else { return }
             let q = known(f, n); guard q.parts.count == n else { return }
             q.isKey = k == 1; q.stamp = ts; q.last = nowMS(); q.tail = tail; q.spares[b, default: [:]][Int(j)] = r.rest()
             mend(q, b); drain()
         case 11:
-            guard let f = r.u32(), let n = r.u16(), n > 0 else { return }
+            guard let f = r.u32(), let n = r.u16(), n > 0, f < Viewer.last else { return }
             lock.lock(); if f >= next, next != 0 || pending[f] == nil { _ = known(f, n) }; lock.unlock()
         case 25: // clock difference, from the quickest round trip lately
             guard let t = r.u64(), let h = r.u64() else { return }
-            let now = nowMS(), trip = now - Double(t) / 1000; trips.add(trip); lastTrip = trip
+            let now = nowMS(), trip = now - Double(t) / 1000; guard trip >= 0, trip < 60_000 else { return }; trips.add(trip); lastTrip = trip
             if trip < bestTrip { bestTrip = trip; ahead = Double(h) / 1000 - (now - trip / 2) } else { bestTrip += 0.002 }; lock.lock(); quickest = min(quickest, trip); lock.unlock()
         case 30: DispatchQueue.main.async { self.clip?.arrived(&r) }
         case 31: DispatchQueue.main.async { self.clip?.answered(&r) }
         case 32: sound?.arrived(&r)
-        case 33: if let k = r.u8() { var v: [Double] = []; while let f = r.f32() { v.append(Double(f)) }; if v.count == 8, v.allSatisfy(\.isFinite) { onScene?(k, v); if predict { drawQ.async { self.guess.scene(k, v) } } } }
+        case 33: if let k = r.u8() { var v: [Double] = []; while let f = r.f32() { v.append(Double(f)) }; if v.count == 8, v.allSatisfy({ abs($0) < 1e6 }) { onScene?(k, v); if predict { drawQ.async { self.guess.scene(k, v) } } } }
         case 14: // the remote pointer's shape, in pieces, repeated until answered
             guard let id = r.u32(), let i = r.u8(), let n = r.u8(), let hx = r.f32(), let hy = r.f32(), let w = r.f32(), let h = r.f32(), n > 0, i < n else { return }
             var a = Writer(); a.u8(29); a.u32(id)
@@ -131,7 +135,8 @@ final class Viewer {
             guard cursorParts.count == Int(n) else { return }
             let png = (0..<Int(n)).reduce(Data()) { $0 + (cursorParts[$1] ?? Data()) }
             cursorShown = id; cursorParts = [:]; send(a.d)
-            if let src = CGImageSourceCreateWithData(png as CFData, nil), let img = CGImageSourceCreateImageAtIndex(src, 0, nil), img.width <= 1024, img.height <= 1024 { onCursor(img, CGPoint(x: Double(hx), y: Double(hy)), CGSize(width: Double(w), height: Double(h))) }
+            if let src = CGImageSourceCreateWithData(png as CFData, [kCGImageSourceTypeIdentifierHint: "public.png"] as CFDictionary), CGImageSourceGetType(src) as String? == "public.png",
+               let about = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any], let wide = about[kCGImagePropertyPixelWidth] as? Int, let high = about[kCGImagePropertyPixelHeight] as? Int, wide <= 1024, high <= 1024, let img = CGImageSourceCreateImageAtIndex(src, 0, nil), img.width <= 1024, img.height <= 1024 { onCursor(img, CGPoint(x: Double(hx), y: Double(hy)), CGSize(width: Double(w), height: Double(h))) }
         case 12:
             guard let n = r.u32() else { return }; lock.lock(); unacked.removeAll { $0.0 <= n }; lock.unlock()
             if let t = r.u64(), bestTrip < 1e8 { let here = Double(t) / 1000 - ahead; onApplied?(n, here); if predict { drawQ.async { self.guess.applied(n, here) } } }
@@ -160,12 +165,12 @@ final class Viewer {
     func tick(_ n: Int) {
         let t = nowMS()
         if closed { return }
-        if sealer != nil, t - heard > 3000 { sealer = nil; pictured = false; if talk { print("lost the other Mac, trying again") } } // keeps saying hello until it answers
-        if sealer == nil { if n % 50 == 0 { hello = Hello.client(me, key); udp.send(hello, to) }; return }
+        if sealer != nil, t - heard > 3000 { lock.lock(); me = Curve25519.KeyAgreement.PrivateKey(); hello = Data(); lock.unlock(); sealer = nil; pictured = false; if talk { print("lost the other Mac, trying again") } } // keeps saying hello until it answers
+        if sealer == nil { if n % 50 == 0 { let h = Hello.client(me, key); lock.lock(); hello = h; lock.unlock(); udp.send(h, to) }; return }
         lock.lock()
         var ask: [Data] = []
         let top = pending.keys.max() ?? 0
-        if next != 0, top > next { for f in next..<top where pending[f] == nil && top - f < 100 { let q = Partial(1); q.unknown = true; pending[f] = q } } // whole pictures lost
+        if next != 0, top > next { for f in max(next, top - min(top, 99))..<top where pending[f] == nil { let q = Partial(1); q.unknown = true; pending[f] = q } } // whole pictures lost
         // Late is not lost. Ask only for holes that later packets have already passed, or after a real silence.
         // Repairs must never be able to flood the link: old pictures are given up on, each one is asked for
         // less often every time, and a tick asks for only so much in all.

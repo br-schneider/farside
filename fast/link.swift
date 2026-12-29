@@ -65,10 +65,10 @@ final class Sealer {
     func open(_ p: Data) -> Data? {
         guard p.count >= 26, p.first == 3 else { return nil }
         let p = Data(p); var r = Reader(p.prefix(9)); _ = r.u8(); let n = r.u64()!
-        guard n + 4096 > top, !seen.contains(n), let box = try? AES.GCM.SealedBox(nonce: nonce(n), ciphertext: p[9..<(p.count - 16)], tag: p.suffix(16)),
+        guard n > top || top - n < 4096, !seen.contains(n), let box = try? AES.GCM.SealedBox(nonce: nonce(n), ciphertext: p[9..<(p.count - 16)], tag: p.suffix(16)),
               let m = try? AES.GCM.open(box, using: into, authenticating: p.prefix(9)) else { return nil }
         seen.insert(n); top = max(top, n); latest = n
-        if seen.count > 8192 { seen = seen.filter { $0 + 4096 > top } }
+        if seen.count > 8192 { seen = seen.filter { top - $0 < 4096 } }
         return m
     }
 }

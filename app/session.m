@@ -577,7 +577,8 @@ static void got_cursor(int hx, int hy, int w, int h) {
         }
         NSImage *img = [[NSImage alloc] initWithSize:NSMakeSize(w, h)];
         [img addRepresentation:rep];
-        cursors[@(cache)] = [[NSCursor alloc] initWithImage:img hotSpot:NSMakePoint(hx, hy)];
+        if (cursors.count >= 256) [cursors removeAllObjects];
+        cursors[@(cache)] = [[NSCursor alloc] initWithImage:img hotSpot:NSMakePoint(MIN(hx, w), MIN(hy, h))];
     }
     NSCursor *c = cursors[@(cache)];
     if (c) dispatch_async(dispatch_get_main_queue(), ^{ cursor = c; if (capturing) [c set]; });
@@ -632,7 +633,7 @@ static void got_update(void) {
         if (enc == 0 || enc == 6) {
             if (!master || x + w > fb_w || y + h > fb_h) fail(@"The Mac sent a picture that doesn't fit its own screen.");
             size_t want = (size_t)w * h * 4;
-            if (want > scratch_cap) { scratch = realloc(scratch, want); scratch_cap = want; }
+            if (want > scratch_cap) { free(scratch); scratch = malloc(want); scratch_cap = scratch ? want : 0; if (!scratch) fail(@"Not enough memory for the Mac's screen."); }
             if (enc == 0) rd(scratch, want);
             else { NSData *z = take(r32(), 256 << 20); if (want) inflate_pixels(z, scratch, want); }
             for (int r = 0; r < h; r++) memcpy(master + ((size_t)(y + r) * fb_w + x) * 4, scratch + (size_t)r * w * 4, (size_t)w * 4);
@@ -754,6 +755,7 @@ static void open_session(NSString *password) {
     memset_s(wrap, sizeof wrap, 0, sizeof wrap);
     NSData *k = [NSData dataWithBytes:key length:16], *v = [NSData dataWithBytes:iv length:16];
     CCCryptorCreateWithMode(kCCDecrypt, kCCModeCBC, kCCAlgorithmAES, ccNoPadding, iv, key, 16, NULL, 0, 0, 0, &open_ctx);
+    memset_s(key, sizeof key, 0, sizeof key); memset_s(iv, sizeof iv, 0, sizeof iv);
     dispatch_async(out, ^{
         CCCryptorCreateWithMode(kCCEncrypt, kCCModeCBC, kCCAlgorithmAES, ccNoPadding, v.bytes, k.bytes, 16, NULL, 0, 0, 0, &seal_ctx);
         CCCryptorCreateWithMode(kCCEncrypt, kCCModeECB, kCCAlgorithmAES, ccNoPadding, NULL, k.bytes, 16, NULL, 0, 0, 0, &block_ctx);

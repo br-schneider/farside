@@ -91,6 +91,7 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
     func setQuality() { if let s = session { VTSessionSetProperty(s, key: kVTCompressionPropertyKey_AverageBitRate, value: Int(video * 1_000_000) as CFNumber) } }
     var video = Double(mbps), extra = 1.1, backedUp = 0.0, poorest = 1000.0
     var pace = { var p = pace_Pace(); pace_start(&p, Double(mbps)); return p }(), pacedBytes = 0, pacedAt = 0.0, badReports = 0, slowest = 240.0
+    var coming: Sealer?, keyTurn = 0, closed = false
     var peer: sockaddr_in?, sealer: Sealer?, heard = 0.0, hellos: [Data: Double] = [:]
     var session: VTCompressionSession?, stream: SCStream?, lastPicture: CVPixelBuffer?
     var frame: UInt32 = 0, sentPackets: [UInt32: [Data]] = [:], wantKey = true
@@ -106,22 +107,29 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
 
     func got(_ p: Data, _ from: sockaddr_in) {
         if p.first == 1 {
-            guard p.count == 73, let body = Hello.check(p, key) else { return }
+            lock.lock(); let shared = key, turn = keyTurn, shut = closed; lock.unlock()
+            guard !shut, p.count == 73, let body = Hello.check(p, shared) else { return }
             var r = Reader(body.suffix(8)); let age = abs(Date().timeIntervalSince1970 - Double(r.u64()!))
             hellos = hellos.filter { nowMS() - $0.value < 300_000 }
             guard age < 90, hellos[body] == nil else { return } // stale or replayed
-            hellos[body] = nowMS(); DispatchQueue.main.async { self.cursorSeed = -1; self.clip.reset(offer: false) } // a new viewer needs the pointer again
-            let me = Curve25519.KeyAgreement.PrivateKey(), reply = Hello.host(me, answering: p, key)
-            guard let s = Hello.keys(me, Data(body.dropFirst().prefix(32)), p, reply, key, isHost: true) else { return }
-            releaseAll()
-            lock.lock(); peer = from; sealer = s; heard = nowMS(); wantKey = true; applied = 0; sentPackets = [:]; loss = 0.05 /* until the viewer says; the first picture is the worst one to lose part of */; sceneOn = false; restX = 0; restY = 0; lock.unlock(); sendQ.async { pace_start(&self.pace, Double(mbps)); self.linkRate = 240; self.video = Double(mbps); self.encodeQ.async { self.setQuality() } }
-            udp.send(reply, from)
-            print("viewer connected")
-            if !serving { DispatchQueue.main.async { self.stream == nil ? self.capture() : self.again() } } // serving waits for the size
+            hellos[body] = nowMS()
+            let me = Curve25519.KeyAgreement.PrivateKey(), reply = Hello.host(me, answering: p, shared)
+            guard let s = Hello.keys(me, Data(body.dropFirst().prefix(32)), p, reply, shared, isHost: true) else { return }
+            lock.lock(); let good = turn == keyTurn && !closed; if good { coming = s }; lock.unlock()
+            if good { udp.send(reply, from) }
             return
         }
-        lock.lock(); let s = sealer; lock.unlock()
-        guard let m = s?.open(p) else { return }
+        lock.lock(); let s = sealer, new = coming; lock.unlock()
+        var opened = s?.open(p)
+        if opened == nil, let new, let first = new.open(p) {
+            releaseAll()
+            lock.lock(); guard coming === new else { lock.unlock(); return }; coming = nil; peer = from; sealer = new; heard = nowMS(); wantKey = true; applied = 0; sentPackets = [:]; loss = 0.05 /* until the viewer says; the first picture is the worst one to lose part of */; sceneOn = false; restX = 0; restY = 0; lock.unlock(); sendQ.async { pace_start(&self.pace, Double(mbps)); self.linkRate = 240; self.video = Double(mbps); self.encodeQ.async { self.setQuality() } }
+            DispatchQueue.main.async { self.cursorSeed = -1; self.clip.reset(offer: false) } // a new viewer needs the pointer again
+            print("viewer connected")
+            if !serving { DispatchQueue.main.async { self.stream == nil ? self.capture() : self.again() } } // serving waits for the size
+            opened = first
+        }
+        guard let m = opened else { return }
         lock.lock(); heard = nowMS(); peer = from; lock.unlock()
         var r = Reader(m)
         switch r.u8() {
@@ -164,7 +172,9 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
         var w = Writer(); w.u8(12); w.u32(applied); w.u64(UInt64(nowMS() * 1000)); send(w.d)
     }
     let source = CGEventSource(stateID: .hidSystemState)
+    let inputLock = NSRecursiveLock()
     func apply(_ kind: UInt8, _ a: Float, _ b: Float, _ c: UInt32) {
+        inputLock.lock(); defer { inputLock.unlock() }
         if kind <= 2 { pointer = CGPoint(x: Double(min(max(a, 0), 1)), y: Double(min(max(b, 0), 1))) }
         if flag("log-input"), kind != 0 { print("input \(kind) \(c & 0xff) x\(c >> 8) at \(Int(a * 1000)),\(Int(b * 1000))") }
         if testing { return } // the test never touches this Mac's own pointer or keys
@@ -202,7 +212,7 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
             self.scroll(0.3); if abs(self.restX) >= 1 || abs(self.restY) >= 1 { self.ease() } else { self.easing = false }
         }
     }
-    func releaseAll() { for k in down { apply(4, 0, 0, UInt32(k)) }; if buttons & 1 != 0 { apply(2, Float(pointer.x), Float(pointer.y), 0) }; if buttons & 2 != 0 { apply(2, Float(pointer.x), Float(pointer.y), 1) }; if buttons & 4 != 0 { apply(2, Float(pointer.x), Float(pointer.y), 2) } }
+    func releaseAll() { inputLock.lock(); defer { inputLock.unlock() }; for k in down { apply(4, 0, 0, UInt32(k)) }; if buttons & 1 != 0 { apply(2, Float(pointer.x), Float(pointer.y), 0) }; if buttons & 2 != 0 { apply(2, Float(pointer.x), Float(pointer.y), 1) }; if buttons & 4 != 0 { apply(2, Float(pointer.x), Float(pointer.y), 2) } }
 
     var shape = [UInt32](), opening = false
     func open(_ w: UInt32, _ h: UInt32, _ rate: UInt32) { // main thread
@@ -218,7 +228,7 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
         capture()
     }
     func leave(_ why: String) { // main thread
-        lock.lock(); let had = sealer != nil; sealer = nil; peer = nil; lock.unlock()
+        lock.lock(); let had = sealer != nil; sealer = nil; coming = nil; peer = nil; lock.unlock()
         if had { print(why) }
         releaseAll(); stream?.stopCapture { _ in }; stream = nil
         if serving, !shape.isEmpty { shape = []; opening = false; encodeQ.sync { lastPicture = nil }; giveBack() }
@@ -443,8 +453,9 @@ final class Menu: NSObject, NSMenuDelegate {
     func menuNeedsUpdate(_ m: NSMenu) {
         m.removeAllItems()
         func add(_ t: String, _ a: Selector?) { let i = NSMenuItem(title: t, action: a, keyEquivalent: ""); i.target = self; m.addItem(i) }
-        host.lock.lock(); let on = host.sealer != nil; host.lock.unlock()
-        add(on ? "Someone is viewing this Mac" : "Ready, nobody connected", nil)
+        host.lock.lock(); let on = host.sealer != nil, shut = host.closed; host.lock.unlock()
+        add(on ? "Someone is viewing this Mac" : shut ? "Not allowing connections" : "Ready, nobody connected", nil)
+        if shut { add("Allow Connections", #selector(allow)) }
         if on { add("Disconnect", #selector(cut)) }
         m.addItem(.separator())
         if !CGPreflightScreenCaptureAccess() { add("Allow Screen Recording\u{2026}", #selector(seeing)) }
@@ -454,13 +465,18 @@ final class Menu: NSObject, NSMenuDelegate {
         m.addItem(.separator()); add("Quit", #selector(stopIt))
     }
     func say(_ title: String, _ text: String, _ buttons: [String]) -> Bool { let a = NSAlert(); a.messageText = title; a.informativeText = text; buttons.forEach { a.addButton(withTitle: $0) }; app.activate(ignoringOtherApps: true); return a.runModal() == .alertFirstButtonReturn }
-    @objc func cut() { host.leave("disconnected here") }
+    @objc func cut() {
+        guard say("Disconnect and stop allowing connections?", "Nobody can connect to this Mac until you choose Allow Connections in this menu, or this app is started again.", ["Disconnect", "Cancel"]) else { return }
+        host.lock.lock(); host.closed = true; host.lock.unlock(); host.leave("disconnected here")
+    }
+    @objc func allow() { host.lock.lock(); host.closed = false; host.lock.unlock() }
     @objc func seeing() { if !CGRequestScreenCaptureAccess() { NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!) } }
     @objc func acting() { _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary) }
     @objc func show() { _ = say(String(decoding: FileManager.default.contents(atPath: home + "/pairing-code") ?? Data(), as: UTF8.self), "Type this on the Mac you want to connect from. Anyone who has it can see and control this Mac.", ["Done"]) }
     @objc func renew() {
         guard say("Make a new pairing code?", "Every Mac paired with this one stops working until you type the new code there.", ["Make New Code", "Cancel"]) else { return }
-        newPairing(); host.leave("new pairing code"); key = sharedKey(); show()
+        newPairing(); let fresh = sharedKey()
+        host.lock.lock(); key = fresh; host.keyTurn += 1; host.lock.unlock(); host.leave("new pairing code"); show()
     }
     @objc func stopIt() { quit() }
 }

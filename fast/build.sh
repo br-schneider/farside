@@ -28,5 +28,5 @@ swiftc -O -swift-version 5 -suppress-warnings -import-objc-header private.h link
 mkdir -p ../app/lib; swiftc -O -swift-version 5 -suppress-warnings -target arm64-apple-macos15.0 -import-objc-header private.h -emit-library -module-name fast link.swift share.swift spare.swift ahead.swift player.swift embed.swift $P $R -o ../app/lib/libfast.dylib -Xlinker -install_name -Xlinker @rpath/libfast.dylib & c=$!
 wait $a; wait $b; wait $c
 security unlock-keychain -p "$(cat "$C/signing-password")" "$K"
-codesign --force --keychain "$K" -s "Fast Screen Host (local)" "$A"
+codesign --force --options runtime --keychain "$K" -s "Fast Screen Host (local)" "$A"
 codesign --verify --strict "$A" && codesign -d -r- "$A" 2>&1 | grep designated

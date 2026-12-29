@@ -79,7 +79,7 @@ final class SoundIn {
     init() { ring = Array(repeating: nil, count: 512) }
     func arrived(_ r: inout Reader) { put(&r); if engine == nil { start() } }
     func put(_ r: inout Reader) {
-        guard let n = r.u32(), n > 0, r.left == Sound.bytes || r.left == Sound.bytes * 2 else { return }
+        guard let n = r.u32(), n > 0, n < UInt32.max - 1000, r.left == Sound.bytes || r.left == Sound.bytes * 2 else { return }
         let d = r.rest()
         lock.lock(); put(n, d.prefix(Sound.bytes)); if d.count > Sound.bytes, n > UInt32(Sound.back) { put(n - UInt32(Sound.back), d.suffix(Sound.bytes)) }; lock.unlock()
     }

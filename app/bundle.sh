@@ -24,5 +24,5 @@ cat > "$A/Contents/Info.plist" <<X
 X
 security unlock-keychain -p "$(cat "$C/signing-password")" "$K"
 codesign --force --keychain "$K" -s "Fast Screen Host (local)" "$A/Contents/MacOS/lib/libfast.dylib"
-codesign --force --keychain "$K" -s "Fast Screen Host (local)" "$A"
+codesign --force --options runtime --entitlements entitlements.plist --keychain "$K" -s "Fast Screen Host (local)" "$A"
 codesign --verify --strict "$A" && echo "built $A"

@@ -135,7 +135,10 @@ bool srp_respond(const uint8_t B[SRP_LEN], const uint8_t *salt, size_t salt_len,
     power(&gx, &g, x, 64, &f);
     mont(&t, &gx, &f.r2, &f.n, f.n0);
     mont(&kgx, &t, &kn, &f.n, f.n0);
-    if (sub(&base, &b, &kgx)) add(&base, &base, &f.n);
+    Num wrapped;
+    uint64_t under = sub(&base, &b, &kgx);
+    add(&wrapped, &base, &f.n);
+    choose(&base, under, &wrapped, &base);
 
     // e = a + u*x, at most 1025 bits
     Num un = load(u, 64), xn = load(x, 64), en = load(a, 64);
@@ -158,6 +161,8 @@ bool srp_respond(const uint8_t B[SRP_LEN], const uint8_t *salt, size_t salt_len,
     CC_SHA512_Init(&c); CC_SHA512_Update(&c, A, SRP_LEN); CC_SHA512_Update(&c, M1, 64); CC_SHA512_Update(&c, K, 64); CC_SHA512_Final(M2, &c);
     CC_SHA256(K, 64, h);
     memcpy(wrap, h, 16);
+    memset_s(h, sizeof h, 0, sizeof h); memset_s(&gx, sizeof gx, 0, sizeof gx); memset_s(&t, sizeof t, 0, sizeof t); memset_s(&kgx, sizeof kgx, 0, sizeof kgx);
+    memset_s(&base, sizeof base, 0, sizeof base); memset_s(&wrapped, sizeof wrapped, 0, sizeof wrapped); memset_s(&Sn, sizeof Sn, 0, sizeof Sn);
     memset_s(stretched, sizeof stretched, 0, sizeof stretched); memset_s(x, sizeof x, 0, sizeof x); memset_s(K, sizeof K, 0, sizeof K);
     memset_s(S, sizeof S, 0, sizeof S); memset_s(e, sizeof e, 0, sizeof e); memset_s(&en, sizeof en, 0, sizeof en); memset_s(&xn, sizeof xn, 0, sizeof xn);
     return true;

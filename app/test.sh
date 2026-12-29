@@ -9,10 +9,13 @@ xcrun clang -O2 -Wall srp.c srp_test.c -o srp_test && ./srp_test
 blood build app.main -o ./app
 mkdir -p ../fast/build/st; cp ../fast/share_test.swift ../fast/build/st/main.swift
 swiftc -O -swift-version 5 -suppress-warnings ../fast/link.swift ../fast/share.swift ../fast/build/st/main.swift -o ../fast/build/share_test
+mkdir -p ../fast/build/at; cp ../fast/attack_test.swift ../fast/build/at/main.swift
+(cd ../fast && swiftc -O -swift-version 5 -suppress-warnings -import-objc-header private.h link.swift share.swift spare.swift ahead.swift player.swift build/at/main.swift ../predict/build/libpredict.a ../spare/build/libspare.a -o build/attack_test)
 D=$(mktemp -d); trap 'rm -rf "$D"' EXIT
 export SCREENSHARE_HOST=127.0.0.1 SCREENSHARE_USER=tester SCREENSHARE_TEST_PASSWORD="stand-in password" SCREENSHARE_TEST_SECONDS=7
 bad=0
 ../fast/build/share_test || bad=1
+../fast/build/attack_test || bad=1
 run() { # mode port, text the client or server must print
   python3 -u fake_mac.py "$2" "$1" >"$D/$1.srv" 2>&1 & sleep 1
   SCREENSHARE_PORT=$2 ./app >"$D/$1.cli" 2>&1 || true
@@ -37,4 +40,7 @@ if grep -q "input 3 6 " "$D/fast.srv"; then echo "FAIL  fast: a key leaked after
 if awk '/input 4 58 /{up=1} /input 1 1 /{exit !up} END{if(!up)exit 1}' "$D/fast.srv"; then echo "ok    fast: let go of a key whose release never came"; else echo "FAIL  fast: a key stayed held during a click"; bad=1; fi
 need stranger "didn't answer"
 [ "$(grep -c 'viewer connected' "$D/fast.srv")" = 1 ] && echo "ok    stranger: wrong key refused" || { echo "FAIL  stranger got in"; bad=1; }
+"$H" --key "$D/key" --port 6111 --virtual 1280x800@60 --test-square --mbps 25 --seconds 20 >"$D/attacked.srv" 2>&1 & sleep 3
+../fast/build/attack_test --only none --host-key "$D/key" --port 6111 || bad=1
+wait $! || { echo "FAIL  attack: the sender crashed"; bad=1; }
 [ $bad = 0 ] && echo "all passed" || { cat "$D"/*; exit 1; }
