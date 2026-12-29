@@ -122,6 +122,8 @@ Where the time goes in the last row (medians): encode 11 ms, captured to fully r
 `spare/` rebuilds lost packets from spares (Reed-Solomon, in Blood; `fast/spare.swift` hands it the packets); the sender adds them only when the viewer reports loss. 
 **Apple's app on the same 120 test**, High Performance, two runs of 25 trials back to back: still screen median 48 then 64 ms, moving screen 52 then 61 ms, 60.0 and 59.7 new pictures a second of 120 sent. So on delay the two apps are level: Apple's own spread covers ours. The frame rate difference is real and repeated.
 
+(The Apple comparisons in this section are from an earlier build. Newer ones: "Against Apple's app again".)
+
 **Both apps with 5% of packets really dropped** (`bench/badnet.sh`, on the viewing Mac, random loss on everything arriving from the mini; ping confirmed 5.0% before and 4.5% after). Two runs of 20 trials each, square drawing at 120:
 
 | | Delay, still screen | Delay, moving screen | New pictures a second |
@@ -281,6 +283,24 @@ Same packets as the Swift it replaced: 4,000 random blocks and losses gave ident
 The gain is the method (16 bytes at a time, from tables the compiler works out), not the language. It saves about 2 ms on a full-screen picture on a lossy link and next to nothing otherwise, so don't claim the app feels faster for it. Rebuilding 3 lost packets of 64 went from 0.10 to 0.012 ms (MacBook, copying included).
 
 In the app, 9-second runs, simulated loss: 5% nearby 119.5 pictures a second, longest gap 72 ms; 2% at 240 ms with jitter 120, 27 ms; 5% at 240 ms with jitter 120, 24 ms.
+
+### Against Apple's app again, final version, 2026-12-28
+
+Use these numbers, not the earlier ones. `HZ=120 bench/run.sh`, 20 trials a run, `bench/badnet.sh` dropping random packets arriving at the viewing Mac, a ping alongside each run. Apple's app in High Performance mode. Three runs per row, two for Apple with no loss. Each cell lists every run.
+
+| Loss added | App | New pictures a second, of 120 | Longest gap, ms | Delay while moving, median ms | Delay while still, median ms |
+|---|---|---|---|---|---|
+| None | Apple | 60, 60 | 35, 28 | 47, 52 | 47, 50 |
+| None | Ours | 118, 119, 119 | 33, 28, 20 | 49, 47, 46 | 49, 49, 50 |
+| 2% | Apple | 23, 14, 27 | 616, 1355, 284 | 75, 50, 130 (9 of 60 never seen within a second) | 66, 67, 62 |
+| 2% | Ours | 119, 119, 119 | 20, 32, 30 | 49, 50, 48 | 52, 51, 49 |
+| 5% | Apple | 4, 5, 6 | 1208, 916, 933 | 189, 244, 169 (1 of 60 not seen) | 70, 66, 82 |
+| 5% | Ours | 119, 84, 119 | 26, 45, 42 | 50, 48, 48 | 51, 49, 51 |
+
+- In Apple's second 5% run pings lost 9.6%, so the Wi-Fi was dropping packets as well. Its other two runs (3.8 and 3.6%) say the same.
+- In our 84 run the sender itself only captured 83 to 91 pictures a second for a few seconds, and all of them arrived. Cause not known.
+- With no loss the two apps are level on delay. The difference is 120 against 60 pictures a second.
+- Limits: one pair of Macs, one Wi-Fi network, random loss in one direction, all of Apple's runs before ours. Apple sends 3840x2160, ours 3024x1964. The moving part is a small counter, not a full-screen video. Not tested against Moonlight or Parsec.
 
 ### Not covered yet
 
