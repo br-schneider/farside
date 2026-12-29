@@ -18,6 +18,7 @@ extern uint64_t blood_mac_nswindow(uint64_t) __attribute__((weak_import));
 extern uint64_t blood_ui_post_event(uint64_t, uint64_t, uint64_t, int64_t, int64_t) __attribute__((weak_import));
 
 // lib/libfast.dylib: our own sender's link, picture and all (../fast/embed.swift)
+extern int32_t fast_installed(void);
 extern int32_t fast_pair(const char *code, uint8_t *key);
 extern int32_t fast_open(void *window, const char *host, uint16_t port, const uint8_t *key, void (*cursor)(void *));
 extern int32_t fast_state(void), fast_shown(void);
@@ -955,6 +956,7 @@ uint64_t ss_start(uint64_t h) {
         NSData *k = [NSData dataWithContentsOfFile:@(tk)];
         return k.length == 32 && begin_fast(k);
     }
+    if (!fast_installed()) return 0;
     if (!AXIsProcessTrusted()) AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)@{ (__bridge id)kAXTrustedCheckOptionPrompt: @YES });
     NSData *paired = key_for(server);
     if (paired && begin_fast(paired)) return 1;

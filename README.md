@@ -6,6 +6,20 @@ A small, fast alternative to Apple's Screen Sharing app, for controlling one Mac
 
 It connects, shows the screen, and sends keyboard, mouse and scroll. It is an early prototype, used so far against one Mac mini running macOS 27.3.1.
 
+## Install
+
+You need Apple silicon and macOS 15 or later. It has only been tested on macOS 27.3.
+
+1. Download `Farside.dmg` from the [latest release](https://github.com/br-schneider/farside/releases/latest).
+2. On the Mac you sit at, drag **Farside** to Applications.
+3. On the Mac you want to control, drag **Farside Host** to Applications and open it. Allow Screen Recording and Accessibility when macOS asks. Its window shows the pairing code and address to type into Farside. To have it start by itself, choose "Open at Login" in its menu bar item.
+
+Away from home, the two Macs need to reach each other privately, for example with [Tailscale](https://tailscale.com). Farside Host ignores connections from public internet addresses.
+
+macOS asks again from time to time whether Farside Host may record the screen, so on a Mac nobody sits at, keep another way in, such as Apple's own Screen Sharing.
+
+**Updates:** both apps check GitHub once a day and install new versions by themselves. Farside updates when you quit it. Farside Host updates when nobody is connected. An update is only installed if it carries this project's signature. To turn this off, run `defaults write io.github.br-schneider.farside SUEnableAutomaticChecks -bool false`, and the same for `io.github.br-schneider.farside-host`. Copies you build yourself don't update.
+
 ## What works
 
 - Logging in with the Mac's normal account, and an encrypted connection
@@ -19,7 +33,9 @@ It connects, shows the screen, and sends keyboard, mouse and scroll. It is an ea
 
 ## The faster link (`fast/`)
 
-An optional sender, Farside Host, for the Mac you are controlling. It has its own capture, encoding, encrypted link and repair of lost data, and the app uses it when it's there. Build it with `./fast/build.sh`, copy `fast/build/Farside Host.app` to the other Mac, start it with `--serve --bind ADDRESS`, allow Screen Recording and full control when asked, and type the pairing code from its menu bar item into the app.
+An optional sender, Farside Host, for the Mac you are controlling. It has its own capture, encoding, encrypted link and repair of lost data, and the app uses it when it's there. To build it yourself, run `./fast/build.sh` and copy `fast/build/Farside Host.app` to the other Mac.
+
+While you are connected, the other Mac shows a display the size of yours. Changing displays keeps macOS itself busy: on an M4 Mac mini, about 6 seconds of heavy processor use each time you connect or leave.
 
 `AGENTS.md` has all the measurements and their limits. In short, between one M4 Mac mini and one M5 MacBook: about 119 new pictures a second against 60 for Apple's High Performance mode, at about the same delay. With 2% of packets dropped, 119 against 14 to 27; with 5%, 119 (84 in one run of three) against 4 to 6. One network, two or three short runs each, random loss.
 
@@ -46,7 +62,7 @@ Turn on Screen Sharing or Remote Management on the other Mac, then enter its add
 
 - The app only uses the login method (SRP) that never sends the password and makes the other Mac prove it knows it. It refuses the older one.
 - The password is kept in memory while the app is open, and never saved or logged. The address and account name are saved.
-- The faster link has its own encryption, with new keys for every session. The pairing code is 100 random bits, and the sender listens only on the address you give it.
+- The faster link has its own encryption, with new keys for every session. The pairing code is 100 random bits, and Farside Host ignores connections from public internet addresses. `--bind ADDRESS` makes it listen on one address only.
 - Anyone with the pairing code can see and control that Mac. If it gets out, choose "New pairing code" in Farside Host's menu. "Disconnect" there also stops new connections until you allow them again.
 - While connected by the faster link, the two Macs share a clipboard. Copies a password manager marks private are never sent.
 - We reviewed the login, encryption, network and signing code in December 2026 and fixed what we found. `fast/attack_test.swift` attacks both ends with forged packets, replays and hostile messages, and runs as part of `./app/test.sh`.

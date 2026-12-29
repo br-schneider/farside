@@ -18,3 +18,5 @@ app/build/
 predict/build/
 pace/build/
 spare/build/
+release/sparkle/
+release/out/

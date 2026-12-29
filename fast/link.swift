@@ -9,8 +9,8 @@ func stop(_ s: String) -> Never { FileHandle.standardError.write((s + "\n").data
 func arg(_ n: String) -> String? { let a = CommandLine.arguments; return a.firstIndex(of: "--" + n).flatMap { $0 + 1 < a.count ? a[$0 + 1] : nil } }
 func flag(_ n: String) -> Bool { CommandLine.arguments.contains("--" + n) }
 
-func sharedKey() -> SymmetricKey {
-    let path = arg("key") ?? NSHomeDirectory() + "/.config/mac-screen-sharing/key"
+func sharedKey(_ from: String? = arg("key")) -> SymmetricKey {
+    let path = from ?? NSHomeDirectory() + "/.config/mac-screen-sharing/key"
     var st = stat()
     guard stat(path, &st) == 0, st.st_mode & 0o077 == 0, let d = FileManager.default.contents(atPath: path), d.count == 32 else { stop("need a 32-byte key only you can read at \(path)") }
     return SymmetricKey(data: d)
@@ -93,6 +93,13 @@ enum Hello {
         func k(_ n: String) -> SymmetricKey { s.hkdfDerivedSymmetricKey(using: SHA256.self, salt: salt, sharedInfo: Data(n.utf8) + all, outputByteCount: 32) }
         let h = k("host to viewer"), v = k("viewer to host")
         return isHost ? Sealer(out: h, into: v) : Sealer(out: v, into: h)
+    }
+}
+
+extension sockaddr_in {
+    var isPrivate: Bool {
+        let a = UInt32(bigEndian: sin_addr.s_addr)
+        return a >> 24 == 10 || a >> 24 == 127 || a >> 20 == 0xac1 || a >> 16 == 0xc0a8 || a >> 16 == 0xa9fe || a >> 22 == 0x191
     }
 }
 

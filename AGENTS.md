@@ -1,6 +1,6 @@
 # Working on Farside
 
-Called Mac Screen Sharing until 2026-12-28, and its sender Fast Screen Host. Only the visible names changed. Bundle identifiers, the signing certificate, `~/.config/mac-screen-sharing`, the settings name, the pairing salt and the virtual display's name keep the old ones, because permissions, pairings and macOS's display records depend on them. `icon/icon.swift` draws the icon; both build scripts copy `icon/Farside.icns` in.
+Called Mac Screen Sharing until 2026-12-28, and its sender Fast Screen Host. Only the visible names changed, and on 2026-12-29 the bundle identifiers. The signing certificate for local builds, `~/.config/mac-screen-sharing`, the settings name, the pairing salt and the virtual display's name keep the old ones, because permissions, pairings and macOS's display records depend on them. `icon/icon.swift` draws the icon; both build scripts copy `icon/Farside.icns` in.
 
 A small, fast replacement for Apple's Screen Sharing app, partly written in Blood. Read `README.md` first. `AGENTS.local.md`, if present, has machine-specific notes and is never committed.
 
@@ -361,9 +361,8 @@ Brett's first hands-on try was good, except that Dock clicks acted as command-cl
 **Clipboard and sound** (`fast/share.swift`, tested by `fast/share_test.swift` with 20% loss, and by hand between the two Macs): text, rich text, HTML and pictures up to 8 MB, both ways. Copies marked private by a password manager and copied files are not sent. The viewer sends its clipboard only while its window is in front. Sound is uncompressed stereo with each packet carrying the one from 10 ms before; 699 blocks arrived with no gaps on the real link. The other Mac's own speakers keep playing. With both on, one run of 12 trials: still 51 ms, moving 53 ms, 119 pictures a second.
 
 1. Use it for real work: pointer shapes, double-click, dragging, shortcuts, typing, reconnecting after sleep.
-2. A name and an icon.
-3. Retest with `bench/badnet.sh`: the link control and the app are both newer than the Apple comparisons.
-4. Find why a still screen is slower than a moving one.
+2. Retest with `bench/badnet.sh`: the link control and the app are both newer than the Apple comparisons.
+3. Find why a still screen is slower than a moving one.
 
 ## Security review, 2026-12-29
 
@@ -375,11 +374,31 @@ Covered every line that handles the network, login, clipboard, permissions and s
 - "Disconnect" lasted only until the viewer tried again.
 - A copied hello could end someone else's session. The sender now switches only when the new viewer proves it has the session's keys.
 - A hostile sender could crash or freeze the viewer with extreme numbers, or reach image decoders other than PNG.
-- Other programs could load their own code into either app and use its permissions. Both are now signed with the hardened runtime. `app/entitlements.plist` turns off library validation because `libfast.dylib` is signed with a local key; injection through `DYLD_INSERT_LIBRARIES` is still blocked.
+- Other programs could load their own code into either app and use its permissions. Both are now signed with the hardened runtime. For local builds only, `release/local.entitlements` turns off library validation because `libfast.dylib` is signed with a local key; injection through `DYLD_INSERT_LIBRARIES` is still blocked.
 
 `fast/attack_test.swift` covers the network ones and prints its seed, so a failure can be repeated with `--seed`. The parser for Apple's server (`app/session.m`) read 2.5 million made-up messages under the address and undefined-behaviour sanitizers with no errors.
 
 The signing key is made on each Mac and kept in `~/.config/mac-screen-sharing/`, so a program already running as that user could sign with it. An Apple Developer ID would close that.
+
+## Releases and updates, 2026-12-29
+
+`release/release.sh VERSION "what changed"` tests, builds, signs, has Apple check (notarize) and packs both apps, then makes a **draft** GitHub release. Nothing reaches anyone until the draft is published with the command it prints.
+
+- It needs a "Developer ID Application" certificate in the keychain and Apple credentials saved once with `xcrun notarytool store-credentials farside`.
+- Updates use Sparkle 2.11.1 (`release/sparkle.sh` fetches it and checks its hash). Its private signing key is in the login keychain of the Mac that makes releases, account `farside`; `release/public-key` is the public half. **If that key is lost, installed copies can never update again.**
+- Each app has its own feed, `farside.xml` and `farside-host.xml`, attached to the latest GitHub release. Both the feed and the download must be signed.
+- `fast/update.swift` has the update code. It compiles to nothing unless `FARSIDE_SPARKLE` is set, so a build from source needs no Sparkle.
+- Farside Host waits until nobody is connected, and never updates after "Disconnect", because reopening would allow connections again.
+- `VERSION` is the only place the version is written.
+- The two scroll checks in `app/test.sh` fail on the mini (the made-up scroll never arrives, cause unknown; all 33 checks passed on the MacBook on 2026-12-28). Run the suite there by hand, and if only those two fail, release with `SKIP_TESTS=1`.
+- The bundle identifiers changed to `io.github.br-schneider.farside` and `.farside-host` before the first release, so permissions given to earlier builds must be given again.
+- Settings can be saved instead of passed: `defaults write io.github.br-schneider.farside-host mbps 25`, also `bind`, `port` and `key`.
+
+Tested on the mini with copies signed by the local key and a feed on the same Mac: Host waited for a viewer to leave, updated and reopened; Farside updated on quit; a changed download and a changed feed were both refused. Not tested yet: a build signed and checked by Apple, an update from GitHub, macOS 15 and 26.
+
+**Found while testing:** without Screen Recording permission the sender took over the display again about every second for as long as a viewer waited (43 times in one test), which pushed the mini's load to 185. It now leaves the display alone without permission, and after any other failure waits 1, 2, 4 and up to 30 seconds. It also crashed if the display vanished while connecting. **Test display changes one at a time, with pauses, and only when nobody is using that Mac.**
+
+**To ask Apple for:** `com.apple.developer.persistent-content-capture`, for remote control apps. macOS otherwise asks again from time to time whether the app may record the screen, and nobody may be there to answer.
 
 ## Protocol references
 

@@ -19,6 +19,10 @@ rootshell-vnc, https://github.com/kitknox/rootshell-vnc
   Copyright (c) 2026 Rootshell LLC, Kit Knox. MIT License, below. Marionette adapts behaviour
   from it.
 
+Sparkle, https://github.com/sparkle-project/Sparkle
+  Installs updates in the downloadable apps. MIT License and others; the full text is in each
+  app under Contents/Resources/Licenses.
+
 MIT License
 
 Permission is hereby granted, free of charge, to any person obtaining a copy

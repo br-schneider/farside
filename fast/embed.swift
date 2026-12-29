@@ -2,7 +2,7 @@
 import AppKit
 import CryptoKit
 
-private var viewer: Viewer?, holder: NSView?
+private var viewer: Viewer?, holder: NSView?, updates: Updates?
 /// Lets every click and key through to the app's own window, which already handles them.
 private final class Glass: NSView {
     override func hitTest(_ p: NSPoint) -> NSView? { nil }
@@ -13,6 +13,13 @@ private final class Glass: NSView {
     override func viewDidChangeBackingProperties() { fix() }
 }
 
+@_cdecl("fast_installed") public func fastInstalled() -> Int32 {
+    guard Installed.isRelease else { return 1 }
+    if Installed.needsMoving { Installed.askToMove(); return 0 }
+    updates = Updates()
+    if let i = updates?.menuItem(), let m = NSApplication.shared.mainMenu?.items.first?.submenu { m.insertItem(i, at: min(1, m.numberOfItems)) }
+    return 1
+}
 /// Turns a typed pairing code into the key both Macs share. 0 if it isn't a code.
 @_cdecl("fast_pair") public func fastPair(_ code: UnsafePointer<CChar>, _ out: UnsafeMutablePointer<UInt8>) -> Int32 {
     guard let k = Pairing.key(String(cString: code)) else { return 0 }

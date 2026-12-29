@@ -4,16 +4,23 @@
 import AppKit
 import CryptoKit
 import ScreenCaptureKit
+import ServiceManagement
+import SystemConfiguration
 import VideoToolbox
 setvbuf(stdout, nil, _IOLBF, 0)
-let home = (arg("key") as NSString?)?.deletingLastPathComponent ?? NSHomeDirectory() + "/.config/mac-screen-sharing"
+func setting(_ n: String) -> String? { arg(n) ?? UserDefaults.standard.string(forKey: n) }
+let opened = CommandLine.arguments.count == 1, serving = flag("serve") || opened
+if opened, Installed.isRelease, Installed.needsMoving { Installed.askToMove(); exit(0) }
+if opened, let id = Bundle.main.bundleIdentifier, NSRunningApplication.runningApplications(withBundleIdentifier: id).contains(where: { $0.processIdentifier != getpid() }) { exit(0) }
+let home = (setting("key") as NSString?)?.deletingLastPathComponent ?? NSHomeDirectory() + "/.config/mac-screen-sharing"
 func saveSecret(_ d: Data, _ name: String) {
     try? FileManager.default.createDirectory(atPath: home, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
     guard FileManager.default.createFile(atPath: home + "/" + name, contents: d, attributes: [.posixPermissions: 0o600]) else { stop("can't write in \(home)") }
 }
 func newPairing() { let c = Pairing.make(); saveSecret(Data(c.utf8), "pairing-code"); saveSecret(Pairing.key(c)!, "key") }
-if flag("serve"), arg("key") == nil, !FileManager.default.fileExists(atPath: home + "/key") { newPairing() } // first run
-var key = sharedKey(); let port = UInt16(arg("port") ?? "60003")!, mbps = Int(arg("mbps") ?? "60")!, testing = flag("test-square"), selftest = flag("selftest")
+let firstRun = serving && arg("key") == nil && !FileManager.default.fileExists(atPath: home + "/key")
+if firstRun { newPairing() }
+var key = sharedKey(setting("key")); let port = setting("port").flatMap { UInt16($0) } ?? 60003, mbps = setting("mbps").flatMap { Int($0) } ?? (serving ? 25 : 60), testing = flag("test-square"), selftest = flag("selftest")
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
 if !testing { // macOS shows its own prompts; both can be taken back in System Settings
@@ -54,7 +61,6 @@ func takeOver(_ tries: Int = 30) {
     if tries > 0 { DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { takeOver(tries - 1) } } else { print("the shared display is NOT the main one (\(e.rawValue))") }
 }
 func giveBack() { virtualDisplay = nil; CGRestorePermanentDisplayConfiguration(); display = CGMainDisplayID(); print("displays put back") }
-let serving = flag("serve")
 if let v = arg("virtual") {
     let n = v.split(whereSeparator: { "x@".contains($0) }).map { UInt32($0)! }
     guard makeDisplay(n[0], n[1], n[2], tries: 40) else { stop("macOS refused the virtual display") }
@@ -100,7 +106,7 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
     var loss = 0.0, tick = 0, settle = Stage(), toCapture = Stage(), toEncode = Stage(), size = Stage(), count = 0, resent = 0
 
     func begin() {
-        udp.bind(UDP.address(arg("bind") ?? "127.0.0.1", port))
+        udp.bind(UDP.address(setting("bind") ?? (serving ? "0.0.0.0" : "127.0.0.1"), port))
         Thread { while true { if let (p, from) = self.udp.receive() { autoreleasepool { self.got(p, from) } } } }.start()
     }
     func send(_ m: Data) { lock.lock(); let s = sealer, p = peer; lock.unlock(); if let s, let p { udp.send(s.seal(m), p) } }
@@ -108,7 +114,7 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
     func got(_ p: Data, _ from: sockaddr_in) {
         if p.first == 1 {
             lock.lock(); let shared = key, turn = keyTurn, shut = closed; lock.unlock()
-            guard !shut, p.count == 73, let body = Hello.check(p, shared) else { return }
+            guard !shut, from.isPrivate, p.count == 73, let body = Hello.check(p, shared) else { return }
             var r = Reader(body.suffix(8)); let age = abs(Date().timeIntervalSince1970 - Double(r.u64()!))
             hellos = hellos.filter { nowMS() - $0.value < 300_000 }
             guard age < 90, hellos[body] == nil else { return } // stale or replayed
@@ -214,13 +220,22 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
     }
     func releaseAll() { inputLock.lock(); defer { inputLock.unlock() }; for k in down { apply(4, 0, 0, UInt32(k)) }; if buttons & 1 != 0 { apply(2, Float(pointer.x), Float(pointer.y), 0) }; if buttons & 2 != 0 { apply(2, Float(pointer.x), Float(pointer.y), 1) }; if buttons & 4 != 0 { apply(2, Float(pointer.x), Float(pointer.y), 2) } }
 
-    var shape = [UInt32](), opening = false
+    var shape = [UInt32](), opening = false, failures = 0, retryAt = 0.0
+    func failed(_ why: String) {
+        print("can't capture the screen: \(why)"); opening = false
+        guard serving else { return }
+        failures += 1; retryAt = nowMS() + min(30_000, 1000 * pow(2, Double(failures - 1)))
+        stream?.stopCapture { _ in }; stream = nil
+        if !shape.isEmpty { shape = []; giveBack() }
+    }
     func open(_ w: UInt32, _ h: UInt32, _ rate: UInt32) { // main thread
         if opening { return }
         if shape == [w, h, rate], stream != nil { return }
+        guard nowMS() >= retryAt else { return }
+        guard CGPreflightScreenCaptureAccess() else { failed("Screen Recording isn't allowed yet"); return }
         opening = true; stream?.stopCapture { _ in }; stream = nil
         if virtualDisplay != nil { virtualDisplay = nil }
-        guard makeDisplay(w, h, rate, tries: 4) else { print("macOS refused the display"); giveBack(); opening = false; return }
+        guard makeDisplay(w, h, rate, tries: 4) else { print("macOS refused the display"); giveBack(); failed("no display"); return }
         shape = [w, h, rate]
         takeOver()
         if session != nil { let old = session!; session = nil; encodeQ.async { VTCompressionSessionInvalidate(old) } }
@@ -278,9 +293,10 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
         SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: false) { content, err in
             guard let d = content?.displays.first(where: { $0.displayID == display }) else {
                 if err == nil, tries > 0 { DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { self.capture(tries - 1) }; return } // a new display takes a moment to be listed
-                print("can't capture the screen: \(err?.localizedDescription ?? "display not listed")"); self.opening = false; return
+                DispatchQueue.main.async { self.failed(err?.localizedDescription ?? "display not listed") }; return
             }
-            let mode = CGDisplayCopyDisplayMode(display)!, c = SCStreamConfiguration()
+            guard let mode = CGDisplayCopyDisplayMode(display) else { DispatchQueue.main.async { self.failed("the display went away") }; return }
+            let c = SCStreamConfiguration()
             c.width = mode.pixelWidth; c.height = mode.pixelHeight; c.pixelFormat = ["420": kCVPixelFormatType_420YpCbCr8BiPlanarFullRange, "xf44": kCVPixelFormatType_444YpCbCr10BiPlanarFullRange][arg("format") ?? ""] ?? kCVPixelFormatType_32BGRA
             c.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(hz * 2)); c.queueDepth = 4; c.showsCursor = false
             if !testing { c.capturesAudio = true; c.sampleRate = 48000; c.channelCount = 2; c.excludesCurrentProcessAudio = true }
@@ -290,7 +306,7 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
             let s = SCStream(filter: SCContentFilter(display: d, excludingWindows: []), configuration: c, delegate: self)
             try? s.addStreamOutput(self, type: .screen, sampleHandlerQueue: self.encodeQ)
             if !testing { try? s.addStreamOutput(self, type: .audio, sampleHandlerQueue: self.soundQ) }
-            s.startCapture { e in if let e { print("capture failed: \(e.localizedDescription)") } }
+            s.startCapture { e in DispatchQueue.main.async { if let e { self.failed(e.localizedDescription) } else { self.failures = 0 } } }
             DispatchQueue.main.async { if serving, self.shape.isEmpty { s.stopCapture { _ in } } else { self.stream = s }; self.opening = false }
         }
     }
@@ -462,7 +478,10 @@ final class Menu: NSObject, NSMenuDelegate {
         if !AXIsProcessTrusted() { add("Allow control of this Mac\u{2026}", #selector(acting)) }
         if FileManager.default.fileExists(atPath: home + "/pairing-code") { add("Show pairing code\u{2026}", #selector(show)) }
         add("New pairing code\u{2026}", #selector(renew))
-        m.addItem(.separator()); add("Quit", #selector(stopIt))
+        m.addItem(.separator())
+        if Installed.isRelease { add("Open at Login", #selector(atLogin)); m.items.last!.state = SMAppService.mainApp.status == .enabled ? .on : .off }
+        if let i = updates?.menuItem() { m.addItem(i) }
+        add("Quit Farside Host", #selector(stopIt))
     }
     func say(_ title: String, _ text: String, _ buttons: [String]) -> Bool { let a = NSAlert(); a.messageText = title; a.informativeText = text; buttons.forEach { a.addButton(withTitle: $0) }; app.activate(ignoringOtherApps: true); return a.runModal() == .alertFirstButtonReturn }
     @objc func cut() {
@@ -472,7 +491,22 @@ final class Menu: NSObject, NSMenuDelegate {
     @objc func allow() { host.lock.lock(); host.closed = false; host.lock.unlock() }
     @objc func seeing() { if !CGRequestScreenCaptureAccess() { NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!) } }
     @objc func acting() { _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary) }
-    @objc func show() { _ = say(String(decoding: FileManager.default.contents(atPath: home + "/pairing-code") ?? Data(), as: UTF8.self), "Type this on the Mac you want to connect from. Anyone who has it can see and control this Mac.", ["Done"]) }
+    var places: String {
+        var at = [(SCDynamicStoreCopyLocalHostName(nil) as String?).map { $0 + ".local" } ?? "unknown"], list: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&list) == 0 else { return at[0] }
+        defer { freeifaddrs(list) }
+        for i in sequence(first: list!, next: { $0.pointee.ifa_next }) where i.pointee.ifa_addr?.pointee.sa_family == UInt8(AF_INET) {
+            let a = i.pointee.ifa_addr.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr }
+            if UInt32(bigEndian: a.s_addr) >> 22 == 0x191 { at.append(String(cString: inet_ntoa(a)) + " (Tailscale)") }
+        }
+        return at.joined(separator: "\n")
+    }
+    @objc func show() { _ = say(String(decoding: FileManager.default.contents(atPath: home + "/pairing-code") ?? Data(), as: UTF8.self), "Type this pairing code in Farside on the Mac you want to connect from. Anyone who has it can see and control this Mac.\n\nThis Mac's address:\n\(places)", ["Done"]) }
+    @objc func atLogin() {
+        do { if SMAppService.mainApp.status == .enabled { try SMAppService.mainApp.unregister() } else { try SMAppService.mainApp.register() } }
+        catch { _ = say("That couldn't be changed", "Look for Farside Host in System Settings, General, Login Items.", ["OK"]) }
+        if SMAppService.mainApp.status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
+    }
     @objc func renew() {
         guard say("Make a new pairing code?", "Every Mac paired with this one stops working until you type the new code there.", ["Make New Code", "Cancel"]) else { return }
         newPairing(); let fresh = sharedKey()
@@ -481,6 +515,8 @@ final class Menu: NSObject, NSMenuDelegate {
     @objc func stopIt() { quit() }
 }
 let menu: Menu? = serving ? Menu() : nil
+let updates: Updates? = serving && Installed.isRelease ? Updates { host.lock.lock(); defer { host.lock.unlock() }; return host.sealer == nil && !host.closed } : nil
+if firstRun { RunLoop.main.add(Timer(timeInterval: 0.5, repeats: false) { _ in menu?.show() }, forMode: .default) }
 signal(SIGTERM, SIG_IGN)
 let term = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
 term.setEventHandler { quit() }

@@ -6,7 +6,7 @@ cd "$(dirname "$0")"
 export PATH="$HOME/.blood/bin:$PATH"
 xcrun clang -O2 -Wall srp.c srp_test.c -o srp_test && ./srp_test
 [ -f lib/libfast.dylib ] || ../fast/build.sh >/dev/null
-blood build app.main -o ./app
+rm -rf build/Farside.app; blood build app.main -o ./app
 mkdir -p ../fast/build/st; cp ../fast/share_test.swift ../fast/build/st/main.swift
 swiftc -O -swift-version 5 -suppress-warnings ../fast/link.swift ../fast/share.swift ../fast/build/st/main.swift -o ../fast/build/share_test
 mkdir -p ../fast/build/at; cp ../fast/attack_test.swift ../fast/build/at/main.swift
@@ -29,7 +29,7 @@ run wrong 6101 & run imposter 6102 & run tamper 6103 & run weak 6104 & wait
 need wrong "password wasn't accepted"; need imposter "could not prove it is your Mac"
 need tamper "damaged or tampered with"; need weak "nothing was sent"
 # Our own link, with the sender's test square on a display that has no monitor.
-H="../fast/build/Farside Host.app/Contents/MacOS/host"
+H="../fast/build/Farside Host.app/Contents/MacOS/Farside Host"
 head -c 32 /dev/urandom >"$D/key"; head -c 32 /dev/urandom >"$D/other"; chmod 600 "$D/key" "$D/other"
 "$H" --key "$D/key" --port 6110 --virtual 1280x800@60 --test-square --log-input --mbps 25 --seconds 22 >"$D/fast.srv" 2>&1 & sleep 3
 SCREENSHARE_TEST_PASSWORD= SCREENSHARE_FAST_PORT=6110 SCREENSHARE_FAST_TEST_KEY="$D/key" ./app >"$D/fast.cli" 2>&1 && echo "ok    fast: showed pictures" || { echo "FAIL  fast: no pictures"; bad=1; }
