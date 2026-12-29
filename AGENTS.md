@@ -390,11 +390,17 @@ The signing key is made on each Mac and kept in `~/.config/mac-screen-sharing/`,
 - `fast/update.swift` has the update code. It compiles to nothing unless `FARSIDE_SPARKLE` is set, so a build from source needs no Sparkle.
 - Farside Host waits until nobody is connected, and never updates after "Disconnect", because reopening would allow connections again.
 - `VERSION` is the only place the version is written.
-- The two scroll checks in `app/test.sh` fail on the mini (the made-up scroll never arrives, cause unknown; all 33 checks passed on the MacBook on 2026-12-28). Run the suite there by hand, and if only those two fail, release with `SKIP_TESTS=1`.
+- The two scroll checks in `app/test.sh` fail on the mini (the made-up scroll never arrives, cause unknown; all 55 checks passed on the MacBook on 2026-12-29). Run the suite there by hand, and if only those two fail, release with `SKIP_TESTS=1`.
 - The bundle identifiers changed to `io.github.br-schneider.farside` and `.farside-host` before the first release, so permissions given to earlier builds must be given again.
 - Settings can be saved instead of passed: `defaults write io.github.br-schneider.farside-host mbps 25`, also `bind`, `port` and `key`.
 
-Tested on the mini with copies signed by the local key and a feed on the same Mac: Host waited for a viewer to leave, updated and reopened; Farside updated on quit; a changed download and a changed feed were both refused. Not tested yet: a build signed and checked by Apple, an update from GitHub, macOS 15 and 26.
+Tested on the mini with copies signed by the local key and a feed on the same Mac: Host waited for a viewer to leave, updated and reopened; Farside updated on quit; a changed download and a changed feed were both refused. On 2026-12-29 the public 0.1.0, signed and checked by Apple, updated itself to 0.1.1 from GitHub on both Macs: Host in 12 seconds with nobody connected, Farside after it was quit. Each app checks once a day. To make a check due, quit the app and set its `SULastCheckTime` to an old date with `defaults write`. Apple's check took about 20 minutes per upload for 0.1.0 and over two hours in all for 0.1.1. Not tested yet: macOS 15 and 26, Open at Login, and "Check for Updates".
+
+**For the next version:**
+
+- After Host updates itself, Sparkle reopens it without the log file its LaunchAgent gave it, so its output is lost until it is next restarted. Host should open its own log.
+- Set `SURequireFeedBundleIdentifier`, which [Sparkle recommends for signed feeds](https://sparkle-project.org/documentation/customization/). Both apps' feeds are signed with the same key, and this ties each feed to its app. Every later feed must then carry `sparkle:bundleIdentifier`, or updates stop.
+- Rename the last visible leftovers: the first line of `NOTICE`, and the virtual display, "Fast Screen Sharing". Keep the `mac-screen-sharing` settings folder and pairing salt, because existing pairings depend on them.
 
 **Found while testing:** without Screen Recording permission the sender took over the display again about every second for as long as a viewer waited (43 times in one test), which pushed the mini's load to 185. It now leaves the display alone without permission, and after any other failure waits 1, 2, 4 and up to 30 seconds. It also crashed if the display vanished while connecting. **Test display changes one at a time, with pauses, and only when nobody is using that Mac.**
 
