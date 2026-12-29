@@ -302,7 +302,27 @@ Use these numbers, not the earlier ones. `HZ=120 bench/run.sh`, 20 trials a run,
 - In Apple's second 5% run pings lost 9.6%, so the Wi-Fi was dropping packets as well. Its other two runs (3.8 and 3.6%) say the same.
 - In our 84 run the sender itself only captured 83 to 91 pictures a second for a few seconds, and all of them arrived. Cause not known.
 - With no loss the two apps are level on delay. The difference is 120 against 60 pictures a second.
-- Limits: one pair of Macs, one Wi-Fi network, random loss in one direction, all of Apple's runs before ours. Apple sends 3840x2160, ours 3024x1964. The moving part is a small counter, not a full-screen video. Not tested against Moonlight or Parsec.
+- Limits: one pair of Macs, one Wi-Fi network, random loss in one direction, all of Apple's runs before ours. Apple sends 3840x2160, ours 3024x1964. The moving part is a small counter, not a full-screen video.
+
+### Against Parsec, 2026-12-29
+
+`HZ=60 bench/run.sh`, 20 trials a run, three runs per row, both apps full screen, random loss on everything arriving at the viewing Mac from any of the other Mac's addresses, because the two apps take different routes. The square is drawn 60 times a second here, not 120, because Parsec was showing the Mac mini's real monitor, which runs at 60 Hz. Don't set these beside the 120 numbers above. Each cell lists every run.
+
+| Loss added | App | New pictures a second, of 60 | Longest gap, ms | Delay while moving, median ms | Delay while still, median ms |
+|---|---|---|---|---|---|
+| None | Parsec | 44, 44, 44 | 39, 50, 36 | 79, 77, 81 | 79, 81, 83 |
+| None | Ours | 60, 60, 60 | 38, 28, 34 | 51, 47, 48 | 54, 56, 53 |
+| 2% | Parsec | 44, 43, 44 | 62, 68, 79 | 77, 74, 73 | 82, 82, 84 |
+| 2% | Ours | 60, 60, 60 | 33, 34, 40 | 48, 46, 49 | 55, 55, 53 (3 of 60 not seen within a second) |
+| 5% | Parsec | 44, 43, 43 | 133, 144, 154 | 81, 86, 81 | 83, 87, 81 |
+| 5% | Ours | 60, 60, 60 | 36, 37, 33 | 48, 48, 50 | 51, 52, 53 |
+
+- Parsec holds up well when packets drop, far better than Apple's app. Its frame rate barely moves; its longest gaps grow.
+- The two were not sending the same picture. Parsec sent 3840x2160 in hardware H.265 from the 60 Hz monitor. Ours sent 3024x1964 from its own 120 Hz display, about 30% fewer pixels. That may explain part of the difference in both frame rate and delay.
+- Why Parsec stayed at 44 with no loss isn't known. Other settings, a smaller picture or a faster monitor might change it.
+- Our 3 missed trials came while pings on the same Wi-Fi stalled for up to 3.6 seconds, so the network is the likely cause.
+- Parsec 150.101.1 on both Macs with a 50 Mbps limit, and Farside 0.1.1. A counter in Parsec's own log rose only while loss was on, so the loss did reach it.
+- Limits: one pair of Macs, one Wi-Fi network, random loss in one direction, all of Parsec's runs before ours. Not tested against Moonlight.
 
 ### Not covered yet
 

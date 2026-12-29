@@ -39,6 +39,8 @@ While you are connected, the other Mac shows a display the size of yours. Changi
 
 `AGENTS.md` has all the measurements and their limits. In short, between one M4 Mac mini and one M5 MacBook: about 119 new pictures a second against 60 for Apple's High Performance mode, at about the same delay. With 2% of packets dropped, 119 against 14 to 27; with 5%, 119 (84 in one run of three) against 4 to 6. One network, two or three short runs each, random loss.
 
+Against Parsec on the same Macs, in a test limited to 60 pictures a second because Parsec shows the real monitor: 60 against 44, with about 48 ms of delay against 79. With 5% of packets dropped, 60 against 43 to 44, and the longest pause was 37 ms against 154. Parsec was sending about 40% more pixels, which may explain part of it.
+
 **An experiment, off by default:** showing a scroll before its picture arrives. It cuts the delay to about 21 ms, but new rows flash blank until the real picture comes, which looks worse than the delay. `SCREENSHARE_PREDICTION=1` turns it on.
 
 `bench/` holds the tools that time any screen sharing app from the outside.
