@@ -1,3 +1,5 @@
+<img src="icon/farside.png" width="128" alt="Farside icon: the dark side of the moon, lit from behind">
+
 # Farside
 
 > [!WARNING]

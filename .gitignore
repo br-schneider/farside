@@ -3,6 +3,7 @@
 /native
 /out
 *.png
+!icon/farside.png
 keys/keys
 app/app
 app/srp_test
