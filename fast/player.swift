@@ -15,7 +15,7 @@ final class Viewer {
     var pipe: MTLRenderPipelineState!, cache: CVMetalTextureCache?, sealer: Sealer?, hello = Data()
     var pending: [UInt32: Partial] = [:], next: UInt32 = 0, askedKey = 0.0, format: CMFormatDescription?, decoder: VTDecompressionSession?
     var unacked: [(UInt32, Data)] = [], seq: UInt32 = 0
-    var queued = 0.0, queuedAt = 0.0, joined = 0.0, first = false, toScreen = Stage(), trips = Stage(), bestTrip = 1e9, lastTrip = 10.0, ahead = 0.0, whole = Stage(), decode = Stage(), count = 0, nacks = 0, dropped = 0, mended = 0, arrived = 0, lossTop: UInt64 = 0, loss = 0.0, picture = CGSize.zero, sameClock = false
+    var queued = 0.0, queuedAt = 0.0, joined = 0.0, first = false, toScreen = Stage(), trips = Stage(), bestTrip = 1e9, lastTrip = 10.0, ahead = 0.0, whole = Stage(), decode = Stage(), count = 0, nacks = 0, dropped = 0, mended = 0, arrived = 0, older = 0, lossTop: UInt64 = 0, mark: UInt64 = 0, loss = 0.0, picture = CGSize.zero, sameClock = false
     let shape = { () -> (Int, Int, Int) in let s = NSScreen.main!; return (Int(s.frame.width), Int(s.frame.height), min(120, max(30, s.maximumFramesPerSecond))) }()
     let drawQ = DispatchQueue(label: "draw", qos: .userInteractive)
 
@@ -73,7 +73,7 @@ final class Viewer {
     func got(_ p: Data) {
         if p.first == 2, sealer == nil {
             guard let body = Hello.check(p, key, over: hello), let s = Hello.keys(me, Data(body.dropFirst()), hello, p, key, isHost: false) else { return }
-            lock.lock(); pending = [:]; next = 0; unacked = []; seq = 0; bestTrip = 1e9; lossTop = 0; arrived = 0; loss = 0; cursorShown = 0; cursorID = 0; lock.unlock()
+            lock.lock(); pending = [:]; next = 0; unacked = []; seq = 0; bestTrip = 1e9; lossTop = 0; mark = 0; older = 0; arrived = 0; loss = 0; cursorShown = 0; cursorID = 0; lock.unlock()
             pictured = false; heard = nowMS(); joined = heard; if predict { drawQ.async { self.guess.forget() } }; sealer = s; if clip != nil { let old = sound; sound = SoundIn(); old?.stop(); DispatchQueue.main.async { self.clip?.reset(offer: true) } }; send(Data([23])); if talk { print("connected") }; return
         }
         guard let m = sealer?.open(p) else { return }
@@ -85,7 +85,7 @@ final class Viewer {
             if queued + Double(p.count) > 128_000 { dropped += 1; return }
             queued += Double(p.count)
         }
-        arrived += 1
+        if sealer!.latest <= mark { older += 1 } else { arrived += 1 }
         var r = Reader(m)
         switch r.u8() {
         case 10:
@@ -95,6 +95,8 @@ final class Viewer {
             if i == 0, bestTrip < 1e8 { onTaken?(Double(ts) / 1000 - ahead, nowMS()) }
             let q = known(f, n)
             guard q.parts.count == n, q.parts[i] == nil else { return }
+            // Out of order, not lost: remember how late such packets come, so that they aren't asked for again too soon.
+            if i < q.high, let h = q.holeSince, q.asked == 0 || nowMS() < q.asked + away * 0.9 { shuffle = max(shuffle, min(30, nowMS() - h)) }
             q.parts[i] = r.rest(); q.missing -= 1; q.high = max(q.high, i)
             q.holeSince = q.parts.count - q.missing < q.high + 1 ? (q.holeSince ?? nowMS()) : nil
             q.isKey = k == 1; q.stamp = ts; q.last = nowMS()
@@ -135,6 +137,9 @@ final class Viewer {
         default: break
         }
     }
+    /// The quickest round trip lately, and how late packets arrive when the way here shuffles them, in ms.
+    var away: Double { bestTrip < 1e8 ? bestTrip : lastTrip }
+    var shuffle = 0.0
     func mend(_ q: Partial, _ b: Int) {
         guard let s = q.spares[b], q.missing > 0 else { return }
         let end = min(b + Spare.block, q.parts.count)
@@ -163,30 +168,34 @@ final class Viewer {
         // Late is not lost. Ask only for holes that later packets have already passed, or after a real silence.
         // Repairs must never be able to flood the link: old pictures are given up on, each one is asked for
         // less often every time, and a tick asks for only so much in all.
-        pending = pending.filter { $0.key + 100 > top && t - $0.value.born < 700 }
+        pending = pending.filter { $0.key + 100 + UInt32(min(200, away / 2)) > top && t - $0.value.born < 700 + away * 2 }; shuffle *= 0.997
         var budget = 250
         // A full picture on its way replaces everything before it, so ask for nothing older, and for no second one while it moves.
         let coming = pending.filter { $0.value.isKey && $0.value.missing > 0 }.max { $0.key < $1.key }
         for (f, q) in pending.sorted(by: { $0.key < $1.key }) where budget > 0 && q.missing > 0 && t - q.asked > max(20, lastTrip * 1.5) * (1 + q.tries) {
             if let c = coming, f < c.key { continue }
             if next == 0, !q.isKey { continue } // nothing else can be shown until a keyframe is whole
-            let quiet = t - q.last > (q.unknown ? 6 : 15)
-            guard quiet || (!q.unknown && t - q.last > 2 && f < top) || q.holeSince.map({ t - $0 > 3 }) == true else { continue }
+            let quiet = t - q.last > max(q.unknown ? 6 : 15, shuffle)
+            guard quiet || (!q.unknown && t - q.last > max(2, shuffle) && f < top) || q.holeSince.map({ t - $0 > 3 + shuffle }) == true else { continue }
             var w = Writer(), n = 0; w.u8(21); w.u32(f)
             if q.unknown { for i in 0..<40 { w.u16(i) }; n = 40 } else { for (i, p) in q.parts.enumerated() where p == nil && (quiet || f < top || i < q.high) && n < min(budget, 500) { w.u16(i); n += 1 } }
             guard n > 0 else { continue }
             q.asked = t; q.tries += 1; budget -= n; nacks += n; ask.append(w.d)
         }
-        let stuck = next == 0 || pending.values.contains { t - $0.born > 250 }, resend = !unacked.isEmpty
+        let stuck = next == 0 || pending.values.contains { t - $0.born > 250 + away }, resend = !unacked.isEmpty
         lock.unlock()
         for a in ask { send(a) }
         if stuck, !(coming.map { t - $0.value.last < 150 } ?? false), t - askedKey > max(300, lastTrip * 3) { askedKey = t; send(Data([22])) }
         if resend, n % 3 == 0 { flush() }
         if n % 50 == 0 { var w = Writer(); w.u8(24); w.u64(UInt64(t * 1000)); send(w.d) }
-        if n % 50 == 25, let top = sealer?.newest { // loss, from the gaps in packet numbers; quick to rise, slow to fall
-            let sent = Double(top - lossTop), got = Double(arrived); lossTop = top; arrived = 0
+        // Loss, from the gaps in packet numbers; quick to rise, slow to fall. Counted 60 ms after the last of them, so that packets which are only out of order can still come.
+        if n % 50 == 10, let top = sealer?.newest { older = arrived; arrived = 0; mark = top }
+        if n % 50 == 25, mark > 0 {
+            let sent = Double(mark - lossTop), got = Double(older); lossTop = mark
             if sent > 20 { let now = max(0, 1 - got / sent); loss = now > loss ? loss * 0.5 + now * 0.5 : loss * 0.9 + now * 0.1 }
-            var w = Writer(); w.u8(26); w.u16(Int(loss * 1000)); w.u16(Int(sent > 20 ? max(0, 1 - got / sent) * 1000 : 0)); send(w.d)
+            // From far away a resend takes too long to go unnoticed, so ask for more spare packets instead, and for a few even before anything is lost.
+            let want = away > 60 ? min(0.4, loss * 1.6 + 0.004) : loss
+            var w = Writer(); w.u8(26); w.u16(Int(want * 1000)); w.u16(Int(sent > 20 ? max(0, 1 - got / sent) * 1000 : 0)); send(w.d)
         }
         if n % 125 == 0 { send(Data([23])) }
         if predict, n % 100 == 0 { send(Data([34])) }

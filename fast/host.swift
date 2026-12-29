@@ -107,7 +107,7 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
             let me = Curve25519.KeyAgreement.PrivateKey(), reply = Hello.host(me, answering: p, key)
             guard let s = Hello.keys(me, Data(body.dropFirst().prefix(32)), p, reply, key, isHost: true) else { return }
             releaseAll()
-            lock.lock(); peer = from; sealer = s; heard = nowMS(); wantKey = true; applied = 0; sentPackets = [:]; loss = 0; sceneOn = false; restX = 0; restY = 0; lock.unlock(); sendQ.async { pace_start(&self.pace); self.linkRate = 240 }
+            lock.lock(); peer = from; sealer = s; heard = nowMS(); wantKey = true; applied = 0; sentPackets = [:]; loss = 0.05 /* until the viewer says; the first picture is the worst one to lose part of */; sceneOn = false; restX = 0; restY = 0; lock.unlock(); sendQ.async { pace_start(&self.pace); self.linkRate = 240 }
             udp.send(reply, from)
             print("viewer connected")
             if !serving { DispatchQueue.main.async { self.stream == nil ? self.capture() : self.again() } } // serving waits for the size

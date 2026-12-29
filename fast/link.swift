@@ -52,6 +52,7 @@ struct Reader { // every read is bounds-checked; a short packet is dropped
 final class Sealer {
     private let out: SymmetricKey, into: SymmetricKey, lock = NSLock()
     var newest: UInt64 { top }
+    private(set) var latest: UInt64 = 0 // the number of the packet opened last
     private var sent: UInt64 = 0, top: UInt64 = 0, seen = Set<UInt64>()
     init(out: SymmetricKey, into: SymmetricKey) { self.out = out; self.into = into }
     private func nonce(_ n: UInt64) -> AES.GCM.Nonce { var w = Writer(); w.u32(0); w.u64(n); return try! AES.GCM.Nonce(data: w.d) }
@@ -66,7 +67,7 @@ final class Sealer {
         let p = Data(p); var r = Reader(p.prefix(9)); _ = r.u8(); let n = r.u64()!
         guard n + 4096 > top, !seen.contains(n), let box = try? AES.GCM.SealedBox(nonce: nonce(n), ciphertext: p[9..<(p.count - 16)], tag: p.suffix(16)),
               let m = try? AES.GCM.open(box, using: into, authenticating: p.prefix(9)) else { return nil }
-        seen.insert(n); top = max(top, n)
+        seen.insert(n); top = max(top, n); latest = n
         if seen.count > 8192 { seen = seen.filter { $0 + 4096 > top } }
         return m
     }

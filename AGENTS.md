@@ -226,6 +226,25 @@ On slow links the new rule loses 1 to 3 points more packets than the old one.
 
 On the real link, with 5% loss and 0.4 s of silence in every 1.5 s, five flicks showed 160 pictures with the old rule and 302 with the new one (lowest speed 15 and 27 Mbps). With 0.12 s blackouts (`drop` in `bench/scroll.swift`) the old rule ended at 48 Mbps after touching 35; the new one kept returning to 240. One run each, so treat the exact figures as rough. A link that really is slow was only simulated.
 
+### Far away, simulated, mini to MacBook, 2026-12-28
+
+`bench/far.c` is a relay on the viewing Mac that adds delay, jitter and loss in both directions; no admin password needed. `bench/far.swift` watches a page that never stops scrolling at 120. Runs of 8 to 9 seconds with a 240 ms round trip, over the real Wi-Fi, which sometimes lost packets of its own.
+
+- 1.5% loss: 113 to 117 pictures a second. Longest gap 29, 38 and 258 ms.
+- 2% loss and 12 ms jitter: 98 to 102 a second. Longest gap 40, 40 and 315 ms.
+- 5% loss and 12 ms jitter: 99 to 119 a second in three runs, longest gap 36 to 64 ms. A fourth froze for 3.6 s while the Wi-Fi itself lost thousands of packets.
+- 30 Mbps link with 2% loss and jitter (before the last two fixes): 61 a second, three freezes, the longest 1.5 s. The sender skips pictures when the link is too slow, but never lowers their quality. **Not fixed.**
+
+A picture takes about 140 to 150 ms to get here, and an answer to input 250 ms: distance can't be repaired.
+
+What changed, nearly all in the viewer:
+- It learns how late shuffled packets come before asking again. At 2% loss with jitter the old viewer asked for about 14,000 packets in a run, nearly all of them only late; the new one for 34 at most.
+- Loss is counted 60 ms after the fact. Before, packets still on their way in a shuffled burst counted as lost, up to half of them.
+- Past a 60 ms round trip it asks for more spare packets and waits longer before asking for a whole new picture.
+- The first picture is sent with spares for 5% loss, before anything is known about the link.
+
+With good Wi-Fi the old viewer also managed 119 a second at 5% in one run, so the gain is fewer bad runs and far fewer resends, not a higher best case.
+
 ### Not covered yet
 
 What the playback test does not cover: network video, packet loss, mouse and scroll input, resizing, full screen, or a session longer than 10 seconds. The key presses were posted inside the process, not typed.
