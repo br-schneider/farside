@@ -858,8 +858,8 @@ static NSString *watch_fast(void) {
     fast_close();
     fast = false; before = 0;
     pthread_mutex_lock(&mu); state = IDLE; pthread_mutex_unlock(&mu);
-    return now == 1 ? @"Fast Screen Host didn't answer on that Mac. Check that it's running there and that the pairing code is right, or log in with your account to use Apple's built-in sharing."
-                    : @"That Mac answered but sent no picture. Check that Fast Screen Host is allowed to record the screen there.";
+    return now == 1 ? @"Farside Host didn't answer on that Mac. Check that it's running there and that the pairing code is right, or log in with your account to use Apple's built-in sharing."
+                    : @"That Mac answered but sent no picture. Check that Farside Host is allowed to record the screen there.";
 }
 static NSTextField *field(NSView *box, NSString *label, double y, Class kind, NSString *value) {
     NSTextField *l = [NSTextField labelWithString:label];
@@ -875,7 +875,7 @@ static bool ask(NSString *note) {
     for (;;) {
         NSAlert *a = [[NSAlert alloc] init];
         a.messageText = @"Connect to a Mac";
-        a.informativeText = [NSString stringWithFormat:@"%@If that Mac runs Fast Screen Host, type its pairing code (once). Otherwise use the account you log in to it with. The password is kept only while this app is open.", note ? [note stringByAppendingString:@"\n\n"] : @""];
+        a.informativeText = [NSString stringWithFormat:@"%@If that Mac runs Farside Host, type its pairing code (once). Otherwise use the account you log in to it with. The password is kept only while this app is open.", note ? [note stringByAppendingString:@"\n\n"] : @""];
         NSView *box = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 310, 134)];
         NSTextField *mac = field(box, @"Address", 108, NSTextField.class, server), *who = field(box, @"Account", 34, NSTextField.class, account);
         NSTextField *pw = field(box, @"Password", 2, NSSecureTextField.class, @""), *code = field(box, @"Pair code", 76, NSTextField.class, @"");

@@ -439,7 +439,7 @@ if let s = arg("seconds").flatMap(Double.init) { DispatchQueue.main.asyncAfter(d
 /// The only thing this app shows: a menu saying whether someone is connected, and the pairing code.
 final class Menu: NSObject, NSMenuDelegate {
     let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength), menu = NSMenu()
-    override init() { super.init(); item.button?.image = NSImage(systemSymbolName: "display", accessibilityDescription: "Fast Screen Host"); menu.delegate = self; item.menu = menu }
+    override init() { super.init(); item.button?.image = NSImage(systemSymbolName: "display", accessibilityDescription: "Farside Host"); menu.delegate = self; item.menu = menu }
     func menuNeedsUpdate(_ m: NSMenu) {
         m.removeAllItems()
         func add(_ t: String, _ a: Selector?) { let i = NSMenuItem(title: t, action: a, keyEquivalent: ""); i.target = self; m.addItem(i) }

@@ -32,7 +32,7 @@ fn view(f: Fit, mut v: ui.View<()>) {
 
 pub fn main() -> u8 {
     provide { ui.WindowHost, ui.MacUnsafeHost, std.sys.SystemStdio, Session } {
-        let sh = ui.Window.open(1280.0, 720.0, "Mac screen sharing", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
+        let sh = ui.Window.open(1280.0, 720.0, "Farside", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
         if !sh.is_open() { return 2u8 }
         let slot = ui.ExternalSlot { raw: 1u32 }
         let text = ui.OutlineText { advance: 8.5 }

@@ -1,4 +1,6 @@
-# Working on this project
+# Working on Farside
+
+Called Mac Screen Sharing until 2026-12-28, and its sender Fast Screen Host. Only the visible names changed. Bundle identifiers, the signing certificate, `~/.config/mac-screen-sharing`, the settings name, the pairing salt and the virtual display's name keep the old ones, because permissions, pairings and macOS's display records depend on them.
 
 A small, fast replacement for Apple's Screen Sharing app, partly written in Blood. Read `README.md` first. `AGENTS.local.md`, if present, has machine-specific notes and is never committed.
 

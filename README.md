@@ -1,8 +1,14 @@
-# Mac screen sharing
+# Farside
 
-A small, fast alternative to Apple's Screen Sharing app. The window, the speed control, the repair of lost packets and the scroll prediction (off by default) are written in [Blood](https://blood-lang.org); the rest is Objective-C and Swift. It connects to the screen sharing server already built into macOS, so there is nothing to install on the Mac you are controlling.
+> [!WARNING]
+> **Early prototype. Nobody outside the project has checked its security.** It shows and controls a whole Mac, so a flaw could let someone else do that too.
+> - Try it only on Macs you own, on a network you trust or over a VPN. Never open its port to the internet.
+> - Anyone with the pairing code can see and control that Mac. If it gets out, choose "New pairing code" in Farside Host's menu.
+> - When you're done testing, quit Farside Host on the other Mac.
 
-**Early and experimental.** It connects, shows the screen, and sends keyboard, mouse and scroll. It has been used against one Mac mini running macOS 27.3.1.
+A small, fast alternative to Apple's Screen Sharing app, for controlling one Mac from another. The window, the speed control, the repair of lost packets and the scroll prediction (off by default) are written in [Blood](https://blood-lang.org); the rest is Objective-C and Swift. It connects to the screen sharing server already built into macOS, so it works with nothing installed on the Mac you are controlling. The speeds below need its own sender there, Farside Host.
+
+It connects, shows the screen, and sends keyboard, mouse and scroll. It has been used against one Mac mini running macOS 27.3.1.
 
 ## What works
 
@@ -17,9 +23,7 @@ A small, fast alternative to Apple's Screen Sharing app. The window, the speed c
 
 ## The faster link (`fast/`)
 
-An optional sender, Fast Screen Host, for the Mac you are controlling. It has its own capture, encoding, encrypted link and repair of lost data, and the app uses it when it's there. Build it with `./fast/build.sh`, copy `fast/build/Fast Screen Host.app` to the other Mac, start it with `--serve --bind ADDRESS`, allow Screen Recording and full control when asked, and type the pairing code from its menu bar item into the app.
-
-**It is an early prototype and nobody has reviewed its security.** Anyone with the pairing code can see and control that Mac.
+An optional sender, Farside Host, for the Mac you are controlling. It has its own capture, encoding, encrypted link and repair of lost data, and the app uses it when it's there. Build it with `./fast/build.sh`, copy `fast/build/Farside Host.app` to the other Mac, start it with `--serve --bind ADDRESS`, allow Screen Recording and full control when asked, and type the pairing code from its menu bar item into the app.
 
 `AGENTS.md` has all the measurements and their limits. In short, between one M4 Mac mini and one M5 MacBook: about 119 new pictures a second against 60 for Apple's High Performance mode, at about the same delay. With 2% of packets dropped, 119 against 14 to 27; with 5%, 119 (84 in one run of three) against 4 to 6. One network, two or three short runs each, random loss.
 

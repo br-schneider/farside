@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds build/viewer, ../app/lib/libfast.dylib and "build/Fast Screen Host.app", signed with a key made on this Mac. A steady
+# Builds build/viewer, ../app/lib/libfast.dylib and "build/Farside Host.app", signed with a key made on this Mac. A steady
 # signature is what lets the other Mac remember its permissions between builds.
 set -eu
 cd "$(dirname "$0")"
@@ -21,7 +21,7 @@ P=../predict/build/libpredict.a
 mkdir -p ../pace/build; (cd ../pace && blood build pace --opt 3 --emit staticlib --rt-prefix pace_rt --emit-header build/pace.h -o build/libpace.a >/dev/null)
 mkdir -p ../spare/build; (cd ../spare && blood build spare --opt 3 --emit staticlib --rt-prefix spare_rt --emit-header build/spare.h -o build/libspare.a >/dev/null)
 R=../spare/build/libspare.a
-A="build/Fast Screen Host.app"; mkdir -p "$A/Contents/MacOS" build/h build/v
+A="build/Farside Host.app"; mkdir -p "$A/Contents/MacOS" build/h build/v
 cp Info.plist "$A/Contents/"; cp host.swift build/h/main.swift; cp viewer.swift build/v/main.swift
 swiftc -O -swift-version 5 -suppress-warnings -import-objc-header private.h link.swift share.swift spare.swift scene.swift build/h/main.swift ../pace/build/libpace.a $R -o "$A/Contents/MacOS/host" -Xlinker -undefined -Xlinker dynamic_lookup & a=$!
 swiftc -O -swift-version 5 -suppress-warnings -import-objc-header private.h link.swift share.swift spare.swift ahead.swift player.swift build/v/main.swift $P $R -o build/viewer & b=$!
