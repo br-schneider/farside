@@ -74,11 +74,16 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
                 if credit >= Double(p.count) { break }
                 usleep(useconds_t(max(50, (Double(p.count) - credit) / (linkRate * 125) * 1000))) // bytes over bytes per ms
             }
-            credit -= Double(p.count); send(p)
+            credit -= Double(p.count); pacedBytes += p.count; send(p)
         }
     }
     /// `now` is the share lost in the last fifth of a second. Ordinary bad Wi-Fi loses a few percent; an overflowing queue loses far more.
-    func adapt(_ now: Double) { linkRate = now > 0.12 ? max(15, linkRate * 0.6) : min(240, linkRate * 1.08) }
+    /// The rule is in ../pace (Blood), where it is tested against simulated links.
+    func adapt(_ now: Double) {
+        let t = nowMS(), sent = Double(pacedBytes) / 125 / max(20, t - pacedAt); pacedBytes = 0; pacedAt = t // Mbps
+        linkRate = pace_step(&pace, now, min(sent, 1000)); if now > 0.12 { badReports += 1 }; slowest = min(slowest, linkRate)
+    }
+    var pace = { var p = pace_Pace(); pace_start(&p); return p }(), pacedBytes = 0, pacedAt = 0.0, badReports = 0, slowest = 240.0
     var peer: sockaddr_in?, sealer: Sealer?, heard = 0.0, hellos: [Data: Double] = [:]
     var session: VTCompressionSession?, stream: SCStream?, lastPicture: CVPixelBuffer?
     var frame: UInt32 = 0, sentPackets: [UInt32: [Data]] = [:], wantKey = true
@@ -102,7 +107,7 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
             let me = Curve25519.KeyAgreement.PrivateKey(), reply = Hello.host(me, answering: p, key)
             guard let s = Hello.keys(me, Data(body.dropFirst().prefix(32)), p, reply, key, isHost: true) else { return }
             releaseAll()
-            lock.lock(); peer = from; sealer = s; heard = nowMS(); wantKey = true; applied = 0; sentPackets = [:]; loss = 0; sceneOn = false; restX = 0; restY = 0; lock.unlock()
+            lock.lock(); peer = from; sealer = s; heard = nowMS(); wantKey = true; applied = 0; sentPackets = [:]; loss = 0; sceneOn = false; restX = 0; restY = 0; lock.unlock(); sendQ.async { pace_start(&self.pace); self.linkRate = 240 }
             udp.send(reply, from)
             print("viewer connected")
             if !serving { DispatchQueue.main.async { self.stream == nil ? self.capture() : self.again() } } // serving waits for the size
@@ -249,7 +254,7 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
     func tidy() {
         lock.lock(); let gone = sealer != nil && nowMS() - heard > 5000; lock.unlock()
         if gone { leave("viewer gone") }
-        if count > 0 { print((flag("settle") ? "settle \(settle.text) ms, " : "") + "sent \(count) fps, capture \(toCapture.text) ms, encode \(toEncode.text) ms, \(size.text) KB, \(udp.bytes / 125_000) Mbps, refused \(udp.refused) (\(udp.lastError)), resent \(resent), limit \(Int(linkRate)) Mbps, skipped \(held)" + (testing ? ", square drew \(ticks)" : "")); ticks = 0; count = 0; udp.bytes = 0; if selftest { toEncode = Stage(); settle = Stage() } }
+        if count > 0 { print((flag("settle") ? "settle \(settle.text) ms, " : "") + "sent \(count) fps, capture \(toCapture.text) ms, encode \(toEncode.text) ms, \(size.text) KB, \(udp.bytes / 125_000) Mbps, refused \(udp.refused) (\(udp.lastError)), resent \(resent), limit \(Int(linkRate)) Mbps (lowest \(Int(slowest)), bad \(badReports)), skipped \(held)" + (testing ? ", square drew \(ticks)" : "")); ticks = 0; count = 0; udp.bytes = 0; slowest = linkRate; if selftest { toEncode = Stage(); settle = Stage() } }
     }
 
     func capture(_ tries: Int = 20) {

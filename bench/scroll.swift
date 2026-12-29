@@ -54,6 +54,7 @@ Thread {
   mu.lock(); print("prediction \(on ? "on" : blind ? "off, and no lookups on the mini" : "off"): area kind \(kind), \(area.map { String(format: "%.3f", $0) }.joined(separator: " "))"); var at = place.last!; mu.unlock()
   if bad { Thread { while true { usleep(1_100_000); v.deaf = nowMS() + 400; usleep(400_000) } }.start() }
   v.leap = CommandLine.arguments.contains("leap")
+  if CommandLine.arguments.contains("drop") { Thread { while true { usleep(1_100_000); v.deaf = nowMS() + 120; usleep(120_000) } }.start() } // loses everything for 0.12 s
   if CommandLine.arguments.contains("stall") { Thread { while true { usleep(330_000); v.held = nowMS() + 120; usleep(120_000) } }.start() }
   if CommandLine.arguments.contains("lin") { // flicks, as a trackpad makes them
     for f in 0..<5 {

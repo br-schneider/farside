@@ -20,3 +20,4 @@
 - (BOOL)applySettings:(CGVirtualDisplaySettings *)s;
 @end
 #include "../predict/build/predict.h"
+#include "../pace/build/pace.h"

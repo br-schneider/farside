@@ -201,13 +201,30 @@ With 5% loss and 0.4 s of silence in every 1.5 s, TextEdit: 21 ms, 1 wrong pictu
 
 ### Jumpy flicks, prediction off, mini to MacBook, 2026-12-28
 
-Brett saw big flicks jump in Linear. Both Macs were on Wi-Fi, on the same channel. The cause was the link pausing for up to about 0.15 s at a time, both ways: in good flicks scrolls reached the mini in 3 to 4 ms, in bad ones up to 160 ms. It wasn't bandwidth (a plain test on UDP 60001 carried 150 Mbps with no loss), refused packets, or the encoder. In one of Brett's own sessions the sender also cut itself from 240 to 18 Mbps and took about 12 s to recover; that part is not fixed.
+Brett saw big flicks jump in Linear. Both Macs were on Wi-Fi, on the same channel. The cause was the link pausing for up to about 0.15 s at a time, both ways: in good flicks scrolls reached the mini in 3 to 4 ms, in bad ones up to 160 ms. It wasn't bandwidth (a plain test on UDP 60001 carried 150 Mbps with no loss), refused packets, or the encoder. In one of Brett's own sessions the sender also cut itself from 240 to 18 Mbps and took about 12 s to recover; the next section fixes that.
 
 The code made each pause worse by applying every late scroll at once and showing only the newest of the late pictures. Now the sender spreads late scrolls over a few steps and the viewer shows late pictures in a few steps. Nothing is added when nothing is late.
 
 With the same artificial 120 ms pause every 450 ms, five flicks each: biggest jump 360 to 664 px before, 154 to 284 after; pictures shown per flick 58 to 88 before, 80 to 108 after. Jumps over 150 px were about as common (15 and 13 in all). `--leap` on the sender and `leap` in `bench/scroll.swift` bring back the old behaviour. The "longest wait" that `bench/scroll.swift` prints can include the still moment after a flick, so don't quote it.
 
 Not known: what makes the Wi-Fi pause (the AirDrop radio is a suspect, untested), and whether Apple's app has the same pauses.
+
+### Speed control (`pace/`), mini to MacBook, 2026-12-28
+
+Five times a second the viewer reports what it lost, and the sender decides how fast it may send. The old rule cut the speed by 40% on every bad report and climbed back 8% at a time, so a few short Wi-Fi pauses looked like a link that was too slow. The new rule, in Blood (`pace/pace.blood`), remembers what the link carried a moment ago. Loss at a speed that just worked is a pause: ease off once, then go straight back. Loss above that, or four bad reports in a row, is a slow link: cut, and climb carefully.
+
+`cd pace && blood test` runs both rules against simulated links. Share of pictures shown, old then new:
+
+| Simulated link | Old | New |
+| --- | --- | --- |
+| Fast, 0.12 s pause about every 1.5 s | 60% | 100% |
+| Fast, 5% loss and 0.4 s pause about every 1.1 s | 27% | 89% |
+| 50 Mbps | 56% | 60% |
+| 50 Mbps, 2% loss and 0.12 s pauses | 30% | 57% |
+
+On slow links the new rule loses 1 to 3 points more packets than the old one.
+
+On the real link, with 5% loss and 0.4 s of silence in every 1.5 s, five flicks showed 160 pictures with the old rule and 302 with the new one (lowest speed 15 and 27 Mbps). With 0.12 s blackouts (`drop` in `bench/scroll.swift`) the old rule ended at 48 Mbps after touching 35; the new one kept returning to 240. One run each, so treat the exact figures as rough. A link that really is slow was only simulated.
 
 ### Not covered yet
 

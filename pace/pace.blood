@@ -1,0 +1,59 @@
+namespace pace
+
+/// How fast the sender may put packets on the link, in Mbps, decided five times a second from what the viewer says it lost.
+/// The hard part is telling a link that is too slow, where sending less helps, from Wi-Fi that stopped for a moment, where
+/// it only makes the picture stutter for longer.
+@repr(C)
+pub struct Pace {
+    rate: f64
+    /// The speed to climb back to quickly: where it was before a pause, or a bit under where the link overflowed.
+    goal: f64
+    /// The most that lately got through whole, in Mbps, fading over about ten seconds.
+    carried: f64
+    /// The last 16 reports, newest in the lowest bit: 1 for a bad one.
+    history: u32
+}
+
+pub const FASTEST: f64 = 240.0
+pub const SLOWEST: f64 = 15.0
+/// Ordinary bad Wi-Fi loses a few percent. An overflowing queue, or a pause, loses far more.
+const BAD: f64 = 0.12
+
+pub fn start() -> Pace { Pace { rate: FASTEST, goal: FASTEST, carried: 0.0, history: 0u32 } }
+
+/// `lost`: the share lost since the last report. `sent`: what was sent in that time, in Mbps.
+pub fn step(mut p: Pace, lost: f64, sent: f64) {
+    let bad = lost > BAD
+    p.history = ((p.history << 1u32) | (if bad { 1u32 } else { 0u32 })) & 65535u32
+    // Only fades while there is enough to send to prove it again.
+    if sent > p.carried * 0.5 { p.carried = p.carried * 0.98 }
+    if !bad {
+        p.carried = std.num.max(p.carried, sent * (1.0 - lost))
+        // Fast only after a whole second without trouble, and only while the link is really being used.
+        let clean = (p.history & 31u32) == 0u32 && sent > p.rate * 0.5
+        let up = if p.rate < p.goal { std.num.min(p.rate * 1.5, p.goal) } else { p.rate * (if clean { 1.2 } else { 1.04 }) }
+        p.rate = std.num.min(up, FASTEST)
+        p.goal = std.num.max(p.goal, p.rate)
+        return
+    }
+    // Nothing whole for most of a second: whatever the link carried before, it doesn't now.
+    let lasting = (p.history & 15u32) == 15u32
+    if lasting { p.carried = std.num.min(p.carried, sent * (1.0 - lost)) }
+    if !lasting && sent <= p.carried * 1.1 {
+        // It carried this much a moment ago, so this is a pause. Ease off, but not below that, then go straight back.
+        p.goal = std.num.max(p.goal, p.rate)
+        p.rate = std.num.max(std.num.min(p.carried * 1.25, p.rate), std.num.max(p.rate * 0.6, SLOWEST))
+        return
+    }
+    p.goal = std.num.max(p.rate * 0.8, SLOWEST)
+    p.rate = std.num.max(p.rate * 0.6, SLOWEST)
+}
+
+@export("pace_start")
+pub fn c_start(mut p: Pace) { p = start() }
+
+@export("pace_step")
+pub fn c_step(mut p: Pace, lost: f64, sent: f64) -> f64 {
+    step(mut p, lost, sent)
+    p.rate
+}
