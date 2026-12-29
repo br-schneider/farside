@@ -2,7 +2,7 @@
 
 Called Mac Screen Sharing until 2026-12-28, and its sender Fast Screen Host. Only the visible names changed, and on 2026-12-29 the bundle identifiers. The signing certificate for local builds, `~/.config/mac-screen-sharing`, the settings name, the pairing salt and the virtual display's name keep the old ones, because permissions, pairings and macOS's display records depend on them. `icon/icon.swift` draws the icon; both build scripts copy `icon/Farside.icns` in.
 
-A small, fast replacement for Apple's Screen Sharing app, partly written in Blood. Read `README.md` first. `AGENTS.local.md`, if present, has machine-specific notes and is never committed.
+A small, fast replacement for Apple's Screen Sharing app, partly written in Blood. Read `README.md` first. If `AGENTS.local.md` is present, read it too: it has machine-specific notes and is never committed.
 
 It started as a test of whether Blood can do the job; `main.blood`, `shim.m` and `test.sh` at the top level are that playback test. If Blood turns out to be the wrong tool, the same app in Swift is still worth building.
 
@@ -19,9 +19,11 @@ Sign in once with the Mac's normal account; full screen with no toolbar; ⌘Tab 
 
 ## Status
 
-Steps 1 and 2 are done: playback passed on both Macs, and every ⌘ shortcut tested can be captured. The app in `app/` logs in, encrypts, shows the screen and sends input, and was confirmed working by hand against a real Mac mini (M4, macOS 27.3.1) on 2026-12-28, over a direct Tailscale link on a home network. Login and encryption took 0.69 s. The mini sent its full 5120x2880 screen, at 2 to 15 pictures a second over the first minute. That rate depends on how much the screen was changing, so it is not a speed limit.
+Released as 0.1.1 on 2026-12-29: two signed apps, Farside and Farside Host, that update themselves. The current numbers are under "Against Apple's app again, final version" and "Against Parsec"; everything before those is history. What's left is under "Next steps" and "Releases and updates".
 
-The native baseline is a bare player used as a speed limit, not Apple's Screen Sharing, which has not been measured.
+How it started: playback passed on both Macs, and every ⌘ shortcut tested can be captured. The app in `app/` logs in, encrypts, shows the screen and sends input, and was confirmed working by hand against a real Mac mini (M4, macOS 27.3.1) on 2026-12-28, over a direct Tailscale link on a home network. Login and encryption took 0.69 s. The mini sent its full 5120x2880 screen, at 2 to 15 pictures a second over the first minute. That rate depends on how much the screen was changing, so it is not a speed limit.
+
+The native baseline in the next two tables is a bare player used as a speed limit, not Apple's Screen Sharing.
 
 ### Playback on the mini (M4, macOS 27.3.1, 5K 60 Hz display)
 
@@ -350,7 +352,7 @@ What the playback test does not cover: network video, packet loss, mouse and scr
 
 Parts are adapted from other projects. Keep the credits in `NOTICE` and the file headers.
 
-Not done: High Performance video, matching the display size to the laptop, reconnect, sound, clipboard, saved password, a list of Macs, pinch gestures.
+Not done without Farside Host on the other Mac: High Performance video, matching the display size to the laptop, reconnect, sound, clipboard. Not done at all: saved password, a list of Macs, pinch gestures.
 
 ## Setting up a Mac
 
@@ -381,8 +383,9 @@ Brett's first hands-on try was good, except that Dock clicks acted as command-cl
 **Clipboard and sound** (`fast/share.swift`, tested by `fast/share_test.swift` with 20% loss, and by hand between the two Macs): text, rich text, HTML and pictures up to 8 MB, both ways. Copies marked private by a password manager and copied files are not sent. The viewer sends its clipboard only while its window is in front. Sound is uncompressed stereo with each packet carrying the one from 10 ms before; 699 blocks arrived with no gaps on the real link. The other Mac's own speakers keep playing. With both on, one run of 12 trials: still 51 ms, moving 53 ms, 119 pictures a second.
 
 1. Use it for real work: pointer shapes, double-click, dragging, shortcuts, typing, reconnecting after sleep.
-2. Retest with `bench/badnet.sh`: the link control and the app are both newer than the Apple comparisons.
-3. Find why a still screen is slower than a moving one.
+2. Find why a still screen is slower than a moving one.
+3. Compare with Apple's app on a link like airplane Wi-Fi: long delay, loss and low speed together. `bench/compare.sh` only drops packets, so it needs delay and speed limits first.
+4. Compare with Moonlight. Check first which sender it can use on a Mac, and its license.
 
 ## Security review, 2026-12-29
 
