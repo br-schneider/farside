@@ -166,7 +166,7 @@ The still-screen delay is worse and more variable than the moving one, cause unk
 
 First picture after connecting: 196 to 308 ms in seven tries, no resends, after spreading a full picture's packets out. Sent in one burst it overflowed the link and caused about 1,000 resends.
 
-On a Mac with a 60 Hz monitor, `CADisplayLink` ticks at 60 even on a 120 Hz virtual display; use a timer to draw test content at 120.
+On a Mac with a 60 Hz monitor, `CADisplayLink` ticked at 60 even on a 120 Hz virtual display when that display sat beside the monitor, so the test square uses a timer. That isn't how Farside Host works now: it makes its display the main one and mirrors the monitor to it. Checked that way on 2026-12-29 with the 60 Hz monitor plugged in and a viewer connected: `CADisplayLink` ticked 119.8 and 119.9 times a second (`bench/ticks.swift`), and Chrome drew 120.0 frames a second (`requestAnimationFrame`, 3 seconds). So ordinary apps draw at 120, not only the test square.
 
 Lessons: ask for a resend only when later packets have passed the hole (asking after 3 ms of silence resent 30,000 packets that were merely late). Give each virtual display a random serial number: one left by a killed process lingers, and macOS refuses a second with the same serial.
 
@@ -306,7 +306,7 @@ Use these numbers, not the earlier ones. `HZ=120 bench/run.sh`, 20 trials a run,
 
 ### Against Parsec, 2026-12-29
 
-`HZ=60 bench/run.sh`, 20 trials a run, three runs per row, both apps full screen, random loss on everything arriving at the viewing Mac from any of the other Mac's addresses, because the two apps take different routes. The square is drawn 60 times a second here, not 120, because Parsec was showing the Mac mini's real monitor, which runs at 60 Hz. Don't set these beside the 120 numbers above. Each cell lists every run.
+To repeat it: `bench/compare.sh APP SSH_HOST` on the viewing Mac, once per app. That is a tidied copy of the script these numbers came from, with the host as an argument. 20 trials a run, three runs per row, both apps full screen, random loss on everything arriving at the viewing Mac from any of the other Mac's addresses, because the two apps take different routes. The square is drawn 60 times a second here, not 120, because Parsec was showing the Mac mini's real monitor, which runs at 60 Hz. Don't set these beside the 120 numbers above. Each cell lists every run.
 
 | Loss added | App | New pictures a second, of 60 | Longest gap, ms | Delay while moving, median ms | Delay while still, median ms |
 |---|---|---|---|---|---|

@@ -43,7 +43,15 @@ Against Parsec on the same Macs, in a test limited to 60 pictures a second becau
 
 **An experiment, off by default:** showing a scroll before its picture arrives. It cuts the delay to about 21 ms, but new rows flash blank until the real picture comes, which looks worse than the delay. `SCREENSHARE_PREDICTION=1` turns it on.
 
-`bench/` holds the tools that time any screen sharing app from the outside.
+The 120 Hz display is a virtual one that Farside Host makes, so it doesn't depend on the monitor plugged into that Mac. It uses a macOS feature Apple hasn't documented (`CGVirtualDisplay`), so a macOS update could break it.
+
+**Measure it yourself:** `bench/` holds the tools that time any screen sharing app from the outside. With the app open and connected, run this on the Mac you view from, with the name you use for the other Mac in `ssh`:
+
+```sh
+LOSS=0 bench/compare.sh Farside my-mac
+```
+
+Leave out `LOSS=0` to also drop 2% and 5% of packets, which needs an admin password. Run `bench/compare.sh` alone to see the options.
 
 ## Build and run
 
