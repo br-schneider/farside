@@ -14,3 +14,4 @@ bench/probe
 bench/stimulus
 fast/build/
 app/build/
+predict/build/

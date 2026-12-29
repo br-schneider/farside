@@ -19,3 +19,4 @@
 - (instancetype)initWithDescriptor:(CGVirtualDisplayDescriptor *)d;
 - (BOOL)applySettings:(CGVirtualDisplaySettings *)s;
 @end
+#include "../predict/build/predict.h"

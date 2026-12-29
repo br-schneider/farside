@@ -28,11 +28,12 @@ var display = CGMainDisplayID(), hz = 60
 func makeDisplay(_ w: UInt32, _ h: UInt32, _ rate: UInt32, tries: Int) -> Bool {
     let d = CGVirtualDisplayDescriptor()
     d.name = "Fast Screen Sharing"; d.maxPixelsWide = w * 2; d.maxPixelsHigh = h * 2
-    d.sizeInMillimeters = CGSize(width: 300, height: 300 * Double(h) / Double(w)); d.productID = 0x5353; d.vendorID = 0x5353; d.serialNum = UInt32.random(in: 1...0x7fffffff); d.queue = .main
+    d.sizeInMillimeters = CGSize(width: 300, height: 300 * Double(h) / Double(w)); d.productID = 0x5353; d.vendorID = 0x5353; d.queue = .main
     let s = CGVirtualDisplaySettings()
     s.hiDPI = 1; s.modes = [CGVirtualDisplayMode(width: w, height: h, refreshRate: Double(rate))!]
-    // A display outlives its process for a while if that was killed, and its serial number stays taken.
-    for _ in 0..<tries { if let v = CGVirtualDisplay(descriptor: d), v.displayID != 0, v.apply(s) { virtualDisplay = v; display = v.displayID; hz = Int(rate); return true }; usleep(250_000) }
+    // A display outlives its process for a while if that was killed, and its serial number stays taken, so
+    // take the next of a few. Never a random one: macOS keeps a colour profile for every number it has seen.
+    for i in 0..<tries { d.serialNum = UInt32(1 + i % 8); if let v = CGVirtualDisplay(descriptor: d), v.displayID != 0, v.apply(s) { virtualDisplay = v; display = v.displayID; hz = Int(rate); return true }; usleep(250_000) }
     return false
 }
 /// Makes the virtual display the main one, with the real monitors showing the same thing. Lasts only as
@@ -101,7 +102,7 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
             let me = Curve25519.KeyAgreement.PrivateKey(), reply = Hello.host(me, answering: p, key)
             guard let s = Hello.keys(me, Data(body.dropFirst().prefix(32)), p, reply, key, isHost: true) else { return }
             releaseAll()
-            lock.lock(); peer = from; sealer = s; heard = nowMS(); wantKey = true; applied = 0; sentPackets = [:]; loss = 0; lock.unlock()
+            lock.lock(); peer = from; sealer = s; heard = nowMS(); wantKey = true; applied = 0; sentPackets = [:]; loss = 0; sceneOn = false; restX = 0; restY = 0; lock.unlock()
             udp.send(reply, from)
             print("viewer connected")
             if !serving { DispatchQueue.main.async { self.stream == nil ? self.capture() : self.again() } } // serving waits for the size
@@ -135,6 +136,7 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
         case 29: if let id = r.u32() { DispatchQueue.main.async { if id == self.cursorID { self.cursorDone = true } } }
         case 30: if !testing { DispatchQueue.main.async { self.clip.arrived(&r) } }
         case 31: DispatchQueue.main.async { self.clip.answered(&r) }
+        case 34: lock.lock(); sceneOn = true; lock.unlock()
         case 28: DispatchQueue.main.async { self.leave("viewer left") }
         default: break
         }
@@ -147,7 +149,7 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
             applied = n
             if a.isFinite, b.isFinite { apply(kind, a, b, c) }
         }
-        var w = Writer(); w.u8(12); w.u32(applied); send(w.d)
+        var w = Writer(); w.u8(12); w.u32(applied); w.u64(UInt64(nowMS() * 1000)); send(w.d)
     }
     let source = CGEventSource(stateID: .hidSystemState)
     func apply(_ kind: UInt8, _ a: Float, _ b: Float, _ c: UInt32) {
@@ -166,7 +168,10 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
             let code = UInt16(truncatingIfNeeded: c), e = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: kind == 3)
             if kind == 3 { down.insert(code) } else { down.remove(code) }
             e?.post(tap: .cghidEventTap)
-        case 5: CGEvent(scrollWheelEvent2Source: source, units: .pixel, wheelCount: 2, wheel1: Int32(max(-4000, min(4000, b))), wheel2: Int32(max(-4000, min(4000, a))), wheel3: 0)?.post(tap: .cghidEventTap)
+        case 5: // whole points only, so carry the fraction to the next one
+            restX += Double(max(-4000, min(4000, a))); restY += Double(max(-4000, min(4000, b)))
+            let x = restX.rounded(.towardZero), y = restY.rounded(.towardZero); restX -= x; restY -= y
+            if x != 0 || y != 0 { CGEvent(scrollWheelEvent2Source: source, units: .pixel, wheelCount: 2, wheel1: Int32(y), wheel2: Int32(x), wheel3: 0)?.post(tap: .cghidEventTap) }
         default: break
         }
     }
@@ -192,6 +197,20 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
         if serving, !shape.isEmpty { shape = []; opening = false; encodeQ.sync { lastPicture = nil }; giveBack() }
     }
     // The pointer isn't in the picture: the viewer draws it itself, at once, in the shape this Mac wants.
+    // Experiment: tells the viewer what scrolls under the pointer. Only for a viewer that asks (message 34).
+    let sceneQ = DispatchQueue(label: "scene", qos: .userInitiated), scene = Scene(); var sceneOn = false, sceneSaid = ""
+    func sceneTick() {
+        lock.lock(); let on = sealer != nil && sceneOn; lock.unlock(); guard on, stream != nil else { return }
+        let r = CGDisplayBounds(display), at = CGPoint(x: r.minX + pointer.x * (r.width - 1), y: r.minY + pointer.y * (r.height - 1))
+        sceneQ.async {
+            let t = nowMS(), (a, path) = self.scene.area(at: at), took = nowMS() - t
+            if path != self.sceneSaid { self.sceneSaid = path; print("scene: \(path.prefix(400)), \(String(format: "%.1f", took)) ms") }
+            var w = Writer(); w.u8(33); w.u8(a == nil ? 0 : a!.exact ? 2 : 1)
+            let f = a?.frame ?? .zero; for v in [(f.minX - r.minX) / r.width, (f.minY - r.minY) / r.height, f.width / r.width, f.height / r.height, a?.offset ?? 0, a?.most ?? 0, took, Double(CGDisplayCopyDisplayMode(display)?.pixelWidth ?? 0) / r.width] { w.f32(Float(v)) }
+            self.send(w.d)
+        }
+    }
+    var restX = 0.0, restY = 0.0
     var cursorID: UInt32 = 0, cursorDone = true, cursorPieces: [Data] = [], cursorSeed: Int32 = -1, cursorAt = 0.0
     let seed = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGSCurrentCursorSeed").map { unsafeBitCast($0, to: (@convention(c) () -> Int32).self) }
     lazy var clip = Clip(.general) { [unowned self] in self.send($0) }
@@ -376,7 +395,8 @@ DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
     if testing { guard virtualDisplay != nil, let s = NSScreen.screens.first(where: { ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? UInt32) == display }) else { stop("the test needs --virtual") }; square = Square(s) }
     Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in host.tidy() }
     if !testing { let t = Timer(timeInterval: 1.0 / 60, repeats: true) { _ in host.cursorTick() }; t.tolerance = 0.004; RunLoop.main.add(t, forMode: .common)
-        RunLoop.main.add(Timer(timeInterval: 0.01, repeats: true) { _ in host.shareTick() }, forMode: .common) }
+        RunLoop.main.add(Timer(timeInterval: 0.01, repeats: true) { _ in host.shareTick() }, forMode: .common)
+        RunLoop.main.add(Timer(timeInterval: 0.1, repeats: true) { _ in host.sceneTick() }, forMode: .common) }
     if selftest { if flag("cursor-here") { let b = CGDisplayBounds(display); CGWarpMouseCursorPosition(CGPoint(x: b.midX + b.width / 5, y: b.midY + b.height / 4)) }
         if flag("no-square") { square?.win.orderOut(nil) }
         host.pointer.y = 0.8; host.capture(); DispatchQueue.main.asyncAfter(deadline: .now() + 1) { host.toEncode = Stage() } } else { host.begin(); print("ready on port \(port)") }

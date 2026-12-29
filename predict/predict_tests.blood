@@ -1,0 +1,173 @@
+namespace predict
+
+// A page of 4000 rows, 8 samples each, and a 600-row window onto it.
+fn page() -> Vec<u8> {
+    let v = Vec.new<u8>()
+    let x: u64 = 12345
+    for _i in 0u64..32000u64 {
+        x = (x * 1103515245u64 + 12345u64) % 2147483648u64
+        v.push(((x / 65536u64) % 256u64).to_u8())
+    }
+    v
+}
+fn at(p: Vec<u8>, top: i32) -> Vec<u8> { p.slice(top.to_u64() * 8u64, (top + 600).to_u64() * 8u64) }
+fn fresh() -> Guess {
+    Guess { waiting: 0u32, right: 0u32, wrong: 0u32, trust_up: 1u32, trust_down: 1u32, lag: 50.0, room_up: -1, room_down: -1, fixed_top: 0u32, fixed_bottom: 0u32, fixed_left: 0u32, fixed_right: 0u32, step: [0; 64], seq: [0u32; 64], at: [0.0; 64] }
+}
+
+test "shows a scroll at once and lets go when the picture catches up" {
+    let p = page()
+    let g = fresh()
+    ask(mut g, 1u32, -20)
+    applied(mut g, 1u32, 0.0)
+    ask(mut g, 1u32, -30)
+    applied(mut g, 1u32, 8.0)
+    ask(mut g, 1u32, -10)
+    applied(mut g, 1u32, 16.0)
+    assert shift(mut g, 17.0, 0u32) == -60
+    assert frame(mut g, 50.0, at(p, 1000), at(p, 1050), 8u32) == -50
+    assert shift(mut g, 51.0, 0u32) == -10
+    assert frame(mut g, 58.0, at(p, 1050), at(p, 1060), 8u32) == -10
+    assert shift(mut g, 59.0, 0u32) == 0
+    assert g.right == 3u32 && g.wrong == 0u32
+}
+
+test "a picture that hasn't moved yet changes nothing" {
+    let p = page()
+    let g = fresh()
+    ask(mut g, 1u32, 40)
+    applied(mut g, 1u32, 0.0)
+    assert frame(mut g, 10.0, at(p, 1000), at(p, 1000), 8u32) == 0
+    assert shift(mut g, 11.0, 0u32) == 40
+}
+
+test "stops guessing one way after a wrong guess, until it works again" {
+    let p = page()
+    let g = fresh()
+    ask(mut g, 1u32, 40)
+    applied(mut g, 1u32, 0.0)
+    assert shift(mut g, 200.0, 0u32) == 40
+    assert shift(mut g, 300.0, 1u32) == 40
+    assert shift(mut g, 300.0, 0u32) == 0
+    assert g.wrong == 1u32
+    ask(mut g, 1u32, 40)
+    applied(mut g, 1u32, 310.0)
+    assert shift(mut g, 311.0, 0u32) == 0
+    assert frame(mut g, 360.0, at(p, 1000), at(p, 960), 8u32) == 40
+    ask(mut g, 1u32, 40)
+    applied(mut g, 1u32, 370.0)
+    assert shift(mut g, 371.0, 0u32) == 40
+}
+
+test "never goes past the known end of the page" {
+    let g = fresh()
+    room(mut g, 25, 500)
+    ask(mut g, 1u32, 20)
+    applied(mut g, 1u32, 0.0)
+    ask(mut g, 1u32, 20)
+    applied(mut g, 1u32, 1.0)
+    ask(mut g, 1u32, 20)
+    applied(mut g, 1u32, 2.0)
+    assert shift(mut g, 3.0, 0u32) == 25
+}
+
+// A sender that shows each scroll 30 to 70 ms late, several at a time, with compression noise.
+test "what is shown is always where the page ends up" (seed: u64) {
+    let p = page()
+    let g = fresh()
+    let x: u64 = seed * 7919u64 + 1u64
+    let asked: i32 = 2000
+    let seen: i32 = 2000
+    let queue = Vec.new<i32>()
+    let due = Vec.new<f64>()
+    let next: u64 = 0
+    let last_due: f64 = 0.0
+    for i in 0u64..400u64 {
+        let t = i.to_f64() * 8.0
+        x = (x * 1103515245u64 + 12345u64) % 2147483648u64
+        let r = (x / 65536u64).to_i32()
+        let d = r % 41 - 20
+        if i < 380u64 && asked - d > 100 && asked - d < 3300 && d != 0 {
+            ask(mut g, 1u32, d)
+    applied(mut g, 1u32, t)
+            asked = asked - d
+            queue.push(d)
+            last_due = std.num.max(last_due, t + 30.0 + (r % 40).to_f64())
+            due.push(last_due)
+        }
+        let to = seen
+        while next < queue.len() && due[next] <= t {
+            to = to - queue[next]
+            next = next + 1u64
+        }
+        let now = at(p, to)
+        for j in 0u64..now.len() { if (j + i) % 5u64 == 0u64 && now[j] < 250u8 { now[j] = now[j] + 3u8 } }
+        let _ = frame(mut g, t, at(p, seen), now, 8u32)
+        seen = to
+        assert seen - shift(mut g, t, 0u32) == asked
+    }
+    assert g.wrong == 0u32
+}
+
+// The same page behind a 60-row header, a 45-row footer and a sidebar two samples wide.
+fn framed(p: Vec<u8>, top: i32) -> Vec<u8> {
+    let v = at(p, top)
+    for y in 0u64..600u64 {
+        for i in 0u64..8u64 {
+            if y < 60u64 || y >= 555u64 || i < 2u64 { v[y * 8u64 + i] = p[(y + 3000u64) * 8u64 + i] }
+        }
+    }
+    v
+}
+
+test "finds what stays put, and still follows the rest" {
+    let p = page()
+    let g = fresh()
+    ask(mut g, 1u32, -24)
+    applied(mut g, 1u32, 0.0)
+    assert frame(mut g, 50.0, framed(p, 1000), framed(p, 1024), 8u32) == -24
+    assert g.fixed_top >= 57u32 && g.fixed_top <= 63u32
+    assert g.fixed_bottom >= 42u32 && g.fixed_bottom <= 48u32
+    assert g.fixed_left == 2u32 && g.fixed_right == 0u32
+    ask(mut g, 1u32, 30)
+    applied(mut g, 1u32, 60.0)
+    assert frame(mut g, 110.0, at(p, 1024), at(p, 994), 8u32) == 30
+    assert g.fixed_top == 0u32 && g.fixed_left == 0u32
+}
+
+// Lines of text, all alike, 30 rows apart: distances 30 apart look the same.
+test "repeating rows are told apart by time" {
+    let p = Vec.new<u8>()
+    for i in 0u64..32000u64 { p.push(if (i / 8u64) % 30u64 < 12u64 { 40u8 } else { 250u8 }) }
+    let g = fresh()
+    for i in 0u64..12u64 { ask(mut g, 1u32, -10)
+    applied(mut g, 1u32, i.to_f64() * 8.0) }
+    assert frame(mut g, 74.0, at(p, 1000), at(p, 1040), 8u32) == -40
+}
+
+// Paragraphs with blank rows between them, moved a long way at once: the blanks are not a header.
+test "gaps between paragraphs aren't taken for a header" {
+    let p = page()
+    for i in 0u64..32000u64 { if (i / 8u64) % 90u64 < 30u64 { p[i] = 250u8 } }
+    let g = fresh()
+    ask(mut g, 1u32, 130)
+    applied(mut g, 1u32, 0.0)
+    assert frame(mut g, 50.0, at(p, 1000), at(p, 870), 8u32) == 130
+    assert g.fixed_top <= 160u32 && g.fixed_bottom <= 30u32
+    ask(mut g, 1u32, 20)
+    applied(mut g, 1u32, 60.0)
+    assert frame(mut g, 110.0, at(p, 870), at(p, 850), 8u32) == 20
+    assert g.fixed_top <= 50u32 && g.fixed_bottom <= 30u32
+}
+
+test "a scroll stuck on the way is not a wrong guess" {
+    let p = page()
+    let g = fresh()
+    ask(mut g, 7u32, -40)
+    assert frame(mut g, 900.0, at(p, 1000), at(p, 1000), 8u32) == 0
+    assert shift(mut g, 900.0, 0u32) == -40
+    applied(mut g, 6u32, 890.0)
+    applied(mut g, 7u32, 910.0)
+    assert frame(mut g, 930.0, at(p, 1000), at(p, 1040), 8u32) == -40
+    assert g.wrong == 0u32
+}

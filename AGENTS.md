@@ -170,6 +170,31 @@ Lessons: ask for a resend only when later packets have passed the hole (asking a
 
 At 3024x1964, HEVC 4:4:4, real-time, no frame reordering, synthetic scrolling text: median 8.2 ms at 60 fps (p95 16.8) and 8.0 ms at 120 fps (p95 21.5), nothing dropped. VideoToolbox's low-latency rate control was slower (17 ms at 60 fps) and could not keep up with 120. Capture, network, decode and display are not included.
 
+### Scrolls shown before the picture arrives (`predict/`), mini to MacBook, 2026-12-28
+
+The viewer moves the scrolling area itself the moment you scroll, then corrects it when the real picture comes. The decisions are in Blood (`predict/predict.blood`); `fast/ahead.swift` feeds it and `fast/player.swift` draws. The sender helps in two ways a viewer alone can't: it says which area scrolls under the pointer (Accessibility, `fast/scene.swift`, 10 times a second, 1 to 2 ms each) and when it carried out each scroll.
+
+It works because scrolling is exact: in TextEdit and Chrome, 14 of 14 single steps and a 3,210-pixel smooth scroll moved exactly as far as asked.
+
+From the scroll being sent to it being on screen here, median ms (95% within), two or three runs each. "Wrong" is a shown picture that was somewhere the page never was, judged by a separate brute-force comparison, not by the engine.
+
+| | Off | On |
+|---|---|---|
+| TextEdit, single steps | 65, 74 | 16, 19 |
+| TextEdit, smooth scroll | 88, 103 (165, 209) | 20, 22, 22 (27 to 32) |
+| Website with fixed header and sidebar, smooth scroll | 73 (94) | 20, 21, 22 (30, 31) |
+| Wrong pictures, final build, normal link | | 0 of 628 website, 0 of 576 TextEdit |
+
+With 5% loss and 0.4 s of silence in every 1.5 s, TextEdit: 21 ms, 1 wrong picture of 544, by 2 pixels. The same test on the website doesn't count: the ruler lost track there even with prediction off.
+
+- Before the sender reported when scrolls were carried out, one Wi-Fi stall gave 102 wrong pictures of 234. That version is gone, but it shows where the risk is.
+- Newly revealed rows are a plain strip in the page's colour until the picture arrives.
+- Chrome doesn't say how long a page is, so scrolling past the end can slide the page and snap it back, once, until a scroll that way works again. TextEdit does say, and doesn't do this.
+- Asking about Chrome's page turns on its accessibility mode, which may slow it. No effect seen in four runs, but the Wi-Fi was noisy.
+- Not tested: Safari, Electron apps, trackpad momentum by hand, zoomed pages, sideways scrolling (never predicted), windows overlapping the scrolling area, a really distant Mac.
+- `SCREENSHARE_NO_PREDICTION=1` turns it off. Measure with `bench/scroll.swift`, piping in `bench/scroll-page.sh text|web|site` run on the other Mac (`winat.swift` built there as `/tmp/screenshare-bench/winat`).
+- Not a new idea: Mosh does it for text, a 2008 paper by Lange and Dinda for remote displays, and there are patents, including on scrolling (US 9558013). Get those looked at before selling anything.
+
 ### Not covered yet
 
 What the playback test does not cover: network video, packet loss, mouse and scroll input, resizing, full screen, or a session longer than 10 seconds. The key presses were posted inside the process, not typed.

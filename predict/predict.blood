@@ -1,0 +1,299 @@
+namespace predict
+
+/// Scrolls that were asked for and not yet seen in a picture. Distances are in pixels of the picture; positive
+/// moves the content down, towards the top of the page. The caller owns this and starts it with `predict_reset`.
+@repr(C)
+pub struct Guess {
+    waiting: u32
+    /// Scrolls seen to work, and times that something shown turned out wrong.
+    right: u32
+    wrong: u32
+    trust_up: u32
+    trust_down: u32
+    lag: f32
+    room_up: i32
+    room_down: i32
+    /// Edges of the area that don't scroll: rows, then sample strips.
+    fixed_top: u32
+    fixed_bottom: u32
+    fixed_left: u32
+    fixed_right: u32
+    step: [i32; 64]
+    /// Each scroll's number, and when the other Mac carried it out, or NOT_YET.
+    seq: [u32; 64]
+    at: [f64; 64]
+}
+
+/// How long to wait for a scroll to show up, in ms, or three times the usual delay if that is longer.
+const PATIENCE: f64 = 180.0
+
+@export("predict_reset")
+pub fn reset(mut s: Guess, trusted: u32) {
+    s.waiting = 0u32
+    s.trust_up = trusted
+    s.trust_down = trusted
+    s.lag = 20.0
+    s.room_up = -1
+    s.room_down = -1
+    s.fixed_top = 0u32
+    s.fixed_bottom = 0u32
+    s.fixed_left = 0u32
+    s.fixed_right = 0u32
+}
+
+/// How far the page can still go each way, or -1 when nobody knows.
+@export("predict_room")
+pub fn room(mut s: Guess, up: i32, down: i32) {
+    if s.waiting == 0u32 {
+        s.room_up = up
+        s.room_down = down
+    }
+}
+
+fn total(s: Guess, n: u32) -> i32 {
+    let sum: i32 = 0
+    for i in 0u64..n.to_u64() { sum = sum + s.step[i] }
+    sum
+}
+
+fn drop_first(mut s: Guess, k: u32) {
+    let n = s.waiting.to_u64()
+    let from = k.to_u64()
+    for i in from..n {
+        s.step[i - from] = s.step[i]
+        s.at[i - from] = s.at[i]
+        s.seq[i - from] = s.seq[i]
+    }
+    s.waiting = s.waiting - k
+}
+
+@export("predict_ask")
+pub fn ask(mut s: Guess, number: u32, distance: i32) {
+    let d = std.num.clamp(distance, -8000, 8000)
+    let sum = total(s, s.waiting)
+    if d > 0 && s.room_up >= 0 { d = std.num.min(d, std.num.max(s.room_up - sum, 0)) }
+    if d < 0 && s.room_down >= 0 { d = std.num.max(d, std.num.min(0 - s.room_down - sum, 0)) }
+    if d == 0 { return }
+    if s.waiting == 64u32 {
+        s.step[63u64] = std.num.clamp(s.step[63u64] + d, -100000, 100000)
+        s.seq[63u64] = number
+        s.at[63u64] = NOT_YET
+        return
+    }
+    let i = s.waiting.to_u64()
+    s.step[i] = d
+    s.seq[i] = number
+    s.at[i] = NOT_YET
+    s.waiting = s.waiting + 1u32
+}
+
+/// The other Mac says it had carried out every scroll up to `number` at `t`.
+@export("predict_applied")
+pub fn applied(mut s: Guess, number: u32, t: f64) {
+    for i in 0u64..s.waiting.to_u64() {
+        if s.seq[i] <= number && s.at[i] == NOT_YET { s.at[i] = t }
+    }
+}
+
+/// Below this a difference between two samples is only compression noise.
+const NOISE: i32 = 8
+const NOT_YET: f64 = 1000000000000000.0
+
+@derive(Copy)
+struct Fit { changed: u32, explained: u32, told_apart: u32 }
+
+fn gap(a: u8, b: u8) -> i32 {
+    let d = a.to_i32() - b.to_i32()
+    if d < 0 { 0 - d } else { d }
+}
+
+/// How well "it all moved by `d` rows" explains what changed between two pictures. Only what changed counts, so
+/// headers and sidebars that stay put don't matter.
+fn fit(old: [u8], now: [u8], bins: u64, d: i32) -> Fit {
+    let rows = (now.len() / bins).to_i64()
+    let by = d.to_i64()
+    let last = std.num.min(rows, rows + by)
+    let f = Fit { changed: 0u32, explained: 0u32, told_apart: 0u32 }
+    let y = std.num.max(by, 0)
+    while y < last {
+        let at = y.to_u64() * bins
+        let from = (y - by).to_u64() * bins
+        let p = now[at..at + bins]
+        let q = old[at..at + bins]
+        let r = old[from..from + bins]
+        for i in 0u64..bins {
+            let still = gap(p[i], q[i])
+            if still > NOISE {
+                f.changed = f.changed + 1u32
+                if gap(p[i], r[i]) * 2 < still { f.explained = f.explained + 1u32 }
+            }
+            if gap(q[i], r[i]) > NOISE { f.told_apart = f.told_apart + 1u32 }
+        }
+        y = y + 3
+    }
+    f
+}
+
+/// Finds the edges that stayed where they were while the rest moved by `d`: headers, footers, sidebars.
+fn edges(mut s: Guess, old: [u8], now: [u8], bins: u64, d: i32) {
+    let rows = (now.len() / bins).to_i64()
+    let by = d.to_i64()
+    let last = std.num.min(rows, rows + by)
+    let start = std.num.max(by, 0)
+    // The sides first: how often each strip is seen to stay or to move.
+    let stayed: [u32; 64] = [0u32; 64]
+    let went: [u32; 64] = [0u32; 64]
+    let y = start
+    while y < last {
+        for i in 0u64..bins {
+            let still = gap(now[y.to_u64() * bins + i], old[y.to_u64() * bins + i])
+            let moved = gap(now[y.to_u64() * bins + i], old[(y - by).to_u64() * bins + i])
+            if moved > NOISE && still * 2 < moved { stayed[i] = stayed[i] + 1u32 }
+            if still > NOISE && moved * 2 < still { went[i] = went[i] + 1u32 }
+        }
+        y = y + 3
+    }
+    let left: u64 = 0
+    while left < bins && stayed[left] > 4u32 * went[left] + 4u32 { left = left + 1u64 }
+    let right: u64 = 0
+    while left + right < bins && stayed[bins - 1u64 - right] > 4u32 * went[bins - 1u64 - right] + 4u32 { right = right + 1u64 }
+    if left + right >= bins { return }
+    s.fixed_left = left.to_u32()
+    s.fixed_right = right.to_u32()
+    // Then the top and bottom, looking only between the sides.
+    let first_moving: i64 = -1
+    let last_moving: i64 = -1
+    let top: i64 = 0
+    let bottom: i64 = rows
+    let unbroken = true // so far from the top nothing changed
+    y = 0
+    while y < rows {
+        let known = y >= start && y < last // whether where it would have come from was in view
+        let fixed: u32 = 0
+        let moving: u32 = 0
+        let changed: u32 = 0
+        for i in left..bins - right {
+            let still = gap(now[y.to_u64() * bins + i], old[y.to_u64() * bins + i])
+            let moved = if known { gap(now[y.to_u64() * bins + i], old[(y - by).to_u64() * bins + i]) } else { still }
+            if moved > NOISE && still * 2 < moved { fixed = fixed + 1u32 }
+            if still > NOISE && moved * 2 < still { moving = moving + 1u32 }
+            if still > NOISE { changed = changed + 1u32 }
+        }
+        if moving >= 2u32 {
+            if first_moving < 0 { first_moving = y }
+            last_moving = y
+        }
+        if changed > 0u32 {
+            unbroken = false
+            bottom = rows
+        } else {
+            if fixed >= 2u32 {
+                if unbroken { top = y + 3 }
+                if !unbroken && bottom == rows { bottom = y }
+            }
+        }
+        y = y + 3
+    }
+    if first_moving < 0 { return }
+    if top > 0 || first_moving < s.fixed_top.to_i64() { s.fixed_top = top.to_u32() }
+    if bottom < rows || last_moving > rows - s.fixed_bottom.to_i64() { s.fixed_bottom = (rows - bottom).to_u32() }
+}
+
+fn expire(mut s: Guess, t: f64) {
+    if s.waiting == 0u32 { return }
+    if t - s.at[0u64] < std.num.max(PATIENCE, s.lag.to_f64() * 3.0) { return }
+    // The page didn't do what was asked. Forget it all and stop guessing that way until a scroll is seen to work.
+    let sum = total(s, s.waiting)
+    if (sum > 0 && s.trust_up != 0u32) || (sum < 0 && s.trust_down != 0u32) { s.wrong = s.wrong + 1u32 }
+    if sum > 0 { s.trust_up = 0u32 }
+    if sum < 0 { s.trust_down = 0u32 }
+    s.waiting = 0u32
+    s.room_up = -1
+    s.room_down = -1
+}
+
+/// A new picture, taken at `t`: works out which of the waiting scrolls it already shows. Returns how far it moved. By going
+/// by when it was taken, not when it got here, a slow or stalled link can't be mistaken for a page that didn't move.
+/// `old` and `now` are brightness samples of the scrolling area, `bins` for each row.
+@export("predict_frame")
+pub fn frame(mut s: Guess, t: f64, old: [u8], now: [u8], bins: u32) -> i32 {
+    if s.waiting == 0u32 || bins == 0u32 || old.len() != now.len() { return 0 }
+    let b = bins.to_u64()
+    if b > 64u64 { return 0 }
+    let shown: u32 = 0
+    let moved: i32 = 0
+    let best: f32 = 0.0
+    let off: f64 = 0.0
+    let sum: i32 = 0
+    let changed = false
+    let told_apart = false
+    for i in 0u32..s.waiting {
+        sum = sum + s.step[i.to_u64()]
+        if sum != 0 {
+            let f = fit(old, now, b, sum)
+            if f.changed > 12u32 { changed = true }
+            if f.told_apart > 12u32 { told_apart = true }
+            if f.changed > 12u32 {
+                let part = f.explained.to_f32() / f.changed.to_f32()
+                let miss = t - s.at[i.to_u64()] - s.lag.to_f64()
+                if miss < 0.0 { miss = 0.0 - miss }
+                // Rows that repeat fit several distances; then the one that took the usual time is the likeliest.
+                if part > best + 0.03 || (part > best - 0.03 && part > 0.0 && miss < off && sum != moved) {
+                    best = part
+                    off = miss
+                    shown = i + 1u32
+                    moved = sum
+                }
+            }
+        }
+    }
+    // Nothing to tell a blank page's scrolls apart by, so trust the clock.
+    if !changed && !told_apart {
+        let k: u32 = 0
+        while k < s.waiting && t - s.at[k.to_u64()] > s.lag.to_f64() { k = k + 1u32 }
+        moved = total(s, k)
+        drop_first(mut s, k)
+        return moved
+    }
+    if shown > 0u32 && best > 0.6 {
+        let took = (t - s.at[(shown - 1u32).to_u64()]).to_f32()
+        if took > 0.0 && took < 1000.0 { s.lag = s.lag * 0.9 + took * 0.1 }
+        s.right = s.right + shown
+        if moved > 0 { s.trust_up = 1u32 } else { s.trust_down = 1u32 }
+        if s.room_up >= 0 { s.room_up = std.num.max(s.room_up - moved, 0) }
+        if s.room_down >= 0 { s.room_down = std.num.max(s.room_down + moved, 0) }
+        edges(mut s, old, now, b, moved)
+        drop_first(mut s, shown)
+        return moved
+    }
+    expire(mut s, t)
+    0
+}
+
+/// How far to move the last picture before showing it. `stalled` when pictures or scrolls are known to be stuck on the way.
+@export("predict_shift")
+pub fn shift(mut s: Guess, t: f64, stalled: u32) -> i32 {
+    expire(mut s, if stalled != 0u32 { t - 1500.0 } else { t - 60.0 })
+    let sum = total(s, s.waiting)
+    if sum > 0 && s.trust_up == 0u32 { return 0 }
+    if sum < 0 && s.trust_down == 0u32 { return 0 }
+    sum
+}
+
+/// Brightness samples for `frame`: green, averaged over every fourth pixel of `bins` strips in each row.
+@export("predict_sample")
+pub fn sample(pixels: [u8], stride: u32, x: u32, y: u32, w: u32, h: u32, bins: u32, mut out: [u8]) {
+    let wide = (w / bins / 4u32).to_u64()
+    if wide == 0u64 { return }
+    let n = bins.to_u64()
+    for r in 0u64..h.to_u64() {
+        let start = (y.to_u64() + r) * stride.to_u64() + x.to_u64() * 4u64
+        let line = pixels[start..start + n * wide * 16u64]
+        for b in 0u64..n {
+            let sum: u32 = 0
+            let base = b * wide * 16u64 + 1u64
+            for i in 0u64..wide { sum = sum + line[base + i * 16u64].to_u32() }
+            out[r * n + b] = (sum / wide.to_u32()).to_u8()
+        }
+    }
+}

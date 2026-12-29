@@ -22,7 +22,7 @@ private final class Glass: NSView {
     fastClose()
     guard let to = UDP.find(String(cString: host), port) else { return 0 }
     let v = Viewer(key: SymmetricKey(data: Data(bytes: key, count: 32)), to: to)
-    v.talk = false; viewer = v
+    v.talk = false; v.predict = getenv("SCREENSHARE_NO_PREDICTION") == nil; viewer = v
     v.onCursor = { img, hot, size in DispatchQueue.main.async { cursor(Unmanaged.passRetained(NSCursor(image: NSImage(cgImage: img, size: size), hotSpot: hot)).toOpaque()) } }
     let content = Unmanaged<NSWindow>.fromOpaque(window).takeUnretainedValue().contentView!
     let g = Glass(frame: content.bounds); g.autoresizingMask = [.width, .height]; g.wantsLayer = true; g.isHidden = true

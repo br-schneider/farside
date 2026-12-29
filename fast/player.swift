@@ -39,7 +39,8 @@ final class Viewer {
         #include <metal_stdlib>
         using namespace metal;
         struct V { float4 p [[position]]; float2 t; };
-        vertex V vs(uint i [[vertex_id]], constant float2 &s [[buffer(0)]]) { float2 q = float2(i & 1, i >> 1); V o; o.p = float4((q * 2 - 1) * s, 0, 1); o.t = float2(q.x, 1 - q.y); return o; }
+        struct Q { float2 s; float2 pad; float4 to, from; }; // left, top, right, bottom, as parts of the picture
+        vertex V vs(uint i [[vertex_id]], constant Q &q [[buffer(0)]]) { bool r = i & 1, b = i >> 1; float2 p = float2(r ? q.to.z : q.to.x, b ? q.to.w : q.to.y); V o; o.p = float4((p.x * 2 - 1) * q.s.x, (1 - p.y * 2) * q.s.y, 0, 1); o.t = float2(r ? q.from.z : q.from.x, b ? q.from.w : q.from.y); return o; }
         fragment float4 fs(V v [[stage_in]], texture2d<float> x [[texture(0)]]) { return x.sample(sampler(filter::linear), v.t); }
         """, options: nil)
         let d = MTLRenderPipelineDescriptor(); d.vertexFunction = lib.makeFunction(name: "vs"); d.fragmentFunction = lib.makeFunction(name: "fs"); d.colorAttachments[0].pixelFormat = .bgra8Unorm
@@ -56,9 +57,16 @@ final class Viewer {
     var timer: DispatchSourceTimer?
     func send(_ m: Data) { if let s = sealer { udp.send(s.seal(m), to) } }
     func input(_ kind: UInt8, _ a: Double, _ b: Double, _ c: UInt32) {
-        lock.lock(); seq += 1; var w = Writer(); w.u32(seq); w.u8(kind); w.f32(Float(a)); w.f32(Float(b)); w.u32(c)
+        var a = a, b = b
+        if kind == 0 { pointer = CGPoint(x: a, y: b) }
+        if kind == 5 { // whole points only, as the other Mac can scroll by no less, so that both ends agree on the distance
+            restX += a; restY += b; a = restX.rounded(.towardZero); b = restY.rounded(.towardZero); restX -= a; restY -= b
+            if a == 0, b == 0 { return }
+        }
+        lock.lock(); seq += 1; let number = seq; var w = Writer(); w.u32(seq); w.u8(kind); w.f32(Float(a)); w.f32(Float(b)); w.u32(c)
         if kind == 0, let l = unacked.last, l.1[l.1.startIndex + 4] == 0 { unacked.removeLast() } // only the newest position matters
         unacked.append((seq, w.d)); if unacked.count > 60 { unacked.removeFirst() }; lock.unlock(); flush()
+        if predict, kind == 5, abs(b) > abs(a) { let at = pointer; drawQ.async { self.guess.scrolled(b, number: number, at: at); self.render() } }
     }
     func flush() { lock.lock(); let m = Data([20]) + unacked.reduce(Data()) { $0 + $1.1 }; lock.unlock(); send(m) }
 
@@ -66,10 +74,11 @@ final class Viewer {
         if p.first == 2, sealer == nil {
             guard let body = Hello.check(p, key, over: hello), let s = Hello.keys(me, Data(body.dropFirst()), hello, p, key, isHost: false) else { return }
             lock.lock(); pending = [:]; next = 0; unacked = []; seq = 0; bestTrip = 1e9; lossTop = 0; arrived = 0; loss = 0; cursorShown = 0; cursorID = 0; lock.unlock()
-            pictured = false; heard = nowMS(); joined = heard; sealer = s; if clip != nil { let old = sound; sound = SoundIn(); old?.stop(); DispatchQueue.main.async { self.clip?.reset(offer: true) } }; send(Data([23])); if talk { print("connected") }; return
+            pictured = false; heard = nowMS(); joined = heard; if predict { drawQ.async { self.guess.forget() } }; sealer = s; if clip != nil { let old = sound; sound = SoundIn(); old?.stop(); DispatchQueue.main.async { self.clip?.reset(offer: true) } }; send(Data([23])); if talk { print("connected") }; return
         }
         guard let m = sealer?.open(p) else { return }
         heard = nowMS()
+        if heard < deaf { dropped += 1; return }
         if lose > 0, Double.random(in: 0..<100) < lose { dropped += 1; return }
         if narrow > 0 { // stands in for a link that drops what doesn't fit in its queue, so bursts hurt and steady traffic doesn't
             let t = nowMS(); queued = max(0, queued - (t - queuedAt) * narrow * 125); queuedAt = t
@@ -107,6 +116,7 @@ final class Viewer {
         case 30: DispatchQueue.main.async { self.clip?.arrived(&r) }
         case 31: DispatchQueue.main.async { self.clip?.answered(&r) }
         case 32: sound?.arrived(&r)
+        case 33: if let k = r.u8() { var v: [Double] = []; while let f = r.f32() { v.append(Double(f)) }; if v.count == 8, v.allSatisfy(\.isFinite) { onScene?(k, v); if predict { drawQ.async { self.guess.scene(k, v) } } } }
         case 14: // the remote pointer's shape, in pieces, repeated until answered
             guard let id = r.u32(), let i = r.u8(), let n = r.u8(), let hx = r.f32(), let hy = r.f32(), let w = r.f32(), let h = r.f32(), n > 0, i < n else { return }
             var a = Writer(); a.u8(29); a.u32(id)
@@ -118,7 +128,9 @@ final class Viewer {
             let png = (0..<Int(n)).reduce(Data()) { $0 + (cursorParts[$1] ?? Data()) }
             cursorShown = id; cursorParts = [:]; send(a.d)
             if let src = CGImageSourceCreateWithData(png as CFData, nil), let img = CGImageSourceCreateImageAtIndex(src, 0, nil), img.width <= 1024, img.height <= 1024 { onCursor(img, CGPoint(x: Double(hx), y: Double(hy)), CGSize(width: Double(w), height: Double(h))) }
-        case 12: guard let n = r.u32() else { return }; lock.lock(); unacked.removeAll { $0.0 <= n }; lock.unlock()
+        case 12:
+            guard let n = r.u32() else { return }; lock.lock(); unacked.removeAll { $0.0 <= n }; lock.unlock()
+            if predict, let t = r.u64(), bestTrip < 1e8 { let here = Double(t) / 1000 - ahead; drawQ.async { self.guess.applied(n, here) } }
         default: break
         }
     }
@@ -176,6 +188,7 @@ final class Viewer {
             var w = Writer(); w.u8(26); w.u16(Int(loss * 1000)); w.u16(Int(sent > 20 ? max(0, 1 - got / sent) * 1000 : 0)); send(w.d)
         }
         if n % 125 == 0 { send(Data([23])) }
+        if predict, n % 100 == 0 { send(Data([34])) }
         if !pictured, n % 25 == 0 { var w = Writer(); w.u8(27); w.u16(shape.0); w.u16(shape.1); w.u8(UInt8(shape.2)); send(w.d) }
         if n % 250 == 0 { if talk { print("shown \(count) fps, captured to all here \(whole.text) ms, round trip \(trips.text) ms, decode \(decode.text) ms, to screen \(toScreen.text) ms, rebuilt \(mended), asked again for \(nacks), dropped on purpose \(dropped)") }; count = 0 }
     }
@@ -208,22 +221,50 @@ final class Viewer {
         let t = nowMS()
         VTDecompressionSessionDecodeFrame(decoder, sampleBuffer: s!, flags: flag("realtime") ? [._EnableAsynchronousDecompression, ._1xRealTimePlayback] : [._EnableAsynchronousDecompression], infoFlagsOut: nil) { st, _, img, _, _ in
             guard st == 0, let img else { self.lock.lock(); self.next = 0; self.lock.unlock(); return }
-            self.decode.add(nowMS() - t); self.drawQ.async { self.draw(img) }
+            self.decode.add(nowMS() - t); let taken = Double(stamp) / 1000 - self.ahead; self.drawQ.async { self.draw(img, taken) }
         }
     }
-    func draw(_ px: CVPixelBuffer) {
+    var onFrame: ((CVPixelBuffer) -> Void)?, onScene: ((UInt8, [Double]) -> Void)?, onShownFrame: ((Int, Int, Double) -> Void)?, drawn = 0 // for experiments
+    /// Show scrolls before the other Mac's picture of them arrives.
+    var predict = false, pointer = CGPoint.zero, restX = 0.0, restY = 0.0, texture: (CVPixelBuffer, CVMetalTexture)?
+    let guess = Ahead(); var deaf = 0.0 // for tests: a link that goes quiet until then
+    private var waiting = 0, waitingSince = 0.0, again = false
+    func draw(_ px: CVPixelBuffer, _ taken: Double) {
+        onFrame?(px); drawn += 1
         let w = CVPixelBufferGetWidth(px), h = CVPixelBufferGetHeight(px); picture = CGSize(width: w, height: h)
         var ref: CVMetalTexture?
         CVMetalTextureCacheCreateTextureFromImage(nil, cache!, px, nil, .bgra8Unorm, w, h, 0, &ref)
-        guard let ref, let tex = CVMetalTextureGetTexture(ref), let dr = layer.nextDrawable(), let cb = queue.makeCommandBuffer() else { return }
-        let p = MTLRenderPassDescriptor(); p.colorAttachments[0].texture = dr.texture; p.colorAttachments[0].loadAction = .clear; p.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
-        let e = cb.makeRenderCommandEncoder(descriptor: p)!, k = min(Double(dr.texture.width) / Double(w), Double(dr.texture.height) / Double(h))
-        var s = SIMD2<Float>(Float(Double(w) * k / Double(dr.texture.width)), Float(Double(h) * k / Double(dr.texture.height)))
-        e.setRenderPipelineState(pipe); e.setVertexBytes(&s, length: 8, index: 0); e.setFragmentTexture(tex, index: 0); e.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4); e.endEncoding()
-        let t = nowMS()
-        dr.addPresentedHandler { d in if d.presentedTime > 0 { self.lock.lock(); self.toScreen.add(nowMS() - t - (CACurrentMediaTime() - d.presentedTime) * 1000); self.lock.unlock() } }
-        cb.present(dr); cb.addCompletedHandler { _ in _ = (px, ref) }; cb.commit(); count += 1; shown += 1
+        guard let ref else { return }
+        texture = (px, ref); if predict { guess.picture(px, taken: taken) }
+        render(); count += 1; shown += 1
         if !pictured { pictured = true; onPicture() }
         if !first, talk { first = true; print(String(format: "first picture after %.0f ms, asked again for %d", nowMS() - joined, nacks)) }
+    }
+    /// Draws the newest state. Never lets drawings queue up for the screen: past two, the next one waits and shows whatever is newest then.
+    func render() {
+        guard let (px, ref) = texture else { return }
+        if waiting >= 2, nowMS() - waitingSince < 100 { again = true; return }
+        again = false
+        let w = CVPixelBufferGetWidth(px), h = CVPixelBufferGetHeight(px)
+        guard let tex = CVMetalTextureGetTexture(ref), let dr = layer.nextDrawable(), let cb = queue.makeCommandBuffer() else { return }
+        let p = MTLRenderPassDescriptor(); p.colorAttachments[0].texture = dr.texture; p.colorAttachments[0].loadAction = .clear; p.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
+        let e = cb.makeRenderCommandEncoder(descriptor: p)!, k = min(Double(dr.texture.width) / Double(w), Double(dr.texture.height) / Double(h))
+        let sx = Float(Double(w) * k / Double(dr.texture.width)), sy = Float(Double(h) * k / Double(dr.texture.height))
+        e.setRenderPipelineState(pipe); e.setFragmentTexture(tex, index: 0)
+        func quad(_ to: SIMD4<Double>, _ from: SIMD4<Double>) { var q = [SIMD4<Float>(sx, sy, 0, 0), SIMD4<Float>(to), SIMD4<Float>(from)]; e.setVertexBytes(&q, length: 48, index: 0); e.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4) }
+        quad([0, 0, 1, 1], [0, 0, 1, 1])
+        var shift = 0
+        if predict { lock.lock(); let stalled = !unacked.isEmpty || pending.contains { $0.value.missing > 0 }; lock.unlock(); shift = guess.shift(stalled: stalled) }
+        if shift != 0 {
+            let a = guess.moving(w, h), l = a[0] / Double(w), r = a[2] / Double(w), t = a[1] / Double(h), b = a[3] / Double(h), d = max(t - b, min(b - t, Double(shift) / Double(h)))
+            quad([l, max(t, t + d), r, min(b, b + d)], [l, max(t, t - d), r, min(b, b - d)])
+            let x = l + 6 / Double(w), y = d > 0 ? t + 2.5 / Double(h) : b - 2.5 / Double(h) // what isn't known yet, in the page's own colour
+            quad(d > 0 ? [l, t, r, t + d] : [l, b + d, r, b], [x, y, x, y])
+        }
+        e.endEncoding()
+        let t = nowMS(), id = drawn
+        waiting = nowMS() - waitingSince < 100 ? waiting + 1 : 1; waitingSince = t
+        dr.addPresentedHandler { d in self.drawQ.async { self.waiting = max(0, self.waiting - 1); if self.again { self.render() } }; if d.presentedTime > 0 { self.onShownFrame?(id, shift, nowMS() - (CACurrentMediaTime() - d.presentedTime) * 1000); self.lock.lock(); self.toScreen.add(nowMS() - t - (CACurrentMediaTime() - d.presentedTime) * 1000); self.lock.unlock() } }
+        cb.present(dr); cb.addCompletedHandler { _ in _ = (px, ref) }; cb.commit()
     }
 }
