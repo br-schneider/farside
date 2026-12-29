@@ -400,7 +400,7 @@ Tested on the mini with copies signed by the local key and a feed on the same Ma
 
 - After Host updates itself, Sparkle reopens it without the log file its LaunchAgent gave it, so its output is lost until it is next restarted. Host should open its own log.
 - Set `SURequireFeedBundleIdentifier`, which [Sparkle recommends for signed feeds](https://sparkle-project.org/documentation/customization/). Both apps' feeds are signed with the same key, and this ties each feed to its app. Every later feed must then carry `sparkle:bundleIdentifier`, or updates stop.
-- Rename the last visible leftovers: the first line of `NOTICE`, and the virtual display, "Fast Screen Sharing". Keep the `mac-screen-sharing` settings folder and pairing salt, because existing pairings depend on them.
+- Change the first line of `NOTICE` to Farside. The virtual display is still called "Fast Screen Sharing": before renaming it, check on one Mac that macOS doesn't save a new set of display records for it. Keep the `mac-screen-sharing` settings folder and pairing salt, because existing pairings depend on them.
 
 **Found while testing:** without Screen Recording permission the sender took over the display again about every second for as long as a viewer waited (43 times in one test), which pushed the mini's load to 185. It now leaves the display alone without permission, and after any other failure waits 1, 2, 4 and up to 30 seconds. It also crashed if the display vanished while connecting. **Test display changes one at a time, with pauses, and only when nobody is using that Mac.**
 
