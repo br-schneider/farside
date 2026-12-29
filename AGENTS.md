@@ -260,7 +260,13 @@ The price is a softer picture while things move. macOS sends nothing while the s
 - Never hold on to a captured picture in a timer: ScreenCaptureKit has four, and capture fell to 37 a second when they were all kept.
 - The quality sometimes drops on the full-speed link too, when Wi-Fi backs up or just after connecting, and takes several seconds to return.
 
-**Connecting keeps the controlled Mac busy, not fixed.** Adding and removing the virtual display makes macOS's `AmbientDisplayAgent` use 5 to 8 cores for about 6 s after connecting and 20 s after leaving, and its colour services about one core for at least the first 20 s. Leave a pause between test runs, or they slow each other down.
+**Connecting keeps the controlled Mac busy for a few seconds, not fixed.** On the mini (M4, one 5K monitor) any change to the displays makes macOS's `AmbientDisplayAgent` use 5 to 8 cores for a few seconds, about 25 processor-seconds. Connecting costs about 35 and leaving about 44: some 6 s each. A MacBook (M5, built-in screen only) needed about 3 for the same step; why is not known. Leave a pause between test runs. Tried:
+
+- Clearing 99 display records left by early test builds (`bench/tidy-displays.swift`, needs sudo). It took the colour services from about one core for 20 s to nothing, and the burst after leaving from about 20 s to 6. It did not change the cost of each display change.
+- Giving the virtual display sRGB colours: no difference.
+- Keeping one virtual display and only switching which screen leads: about 27 to connect and 28 to leave. Too small a gain for a display that never goes away.
+
+Not checked: whether Apple's own High Performance mode, which also adds a display, costs the same.
 
 ### Not covered yet
 
