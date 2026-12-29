@@ -21,7 +21,7 @@ An optional sender, Fast Screen Host, for the Mac you are controlling. It has it
 
 **It is an early prototype and nobody has reviewed its security.** Anyone with the pairing code can see and control that Mac.
 
-`AGENTS.md` has all the measurements and their limits. In short, between one M4 Mac mini and one M5 MacBook: about 115 new pictures a second against 60 for Apple's High Performance mode, at about the same delay. With 1% of packets dropped, about 113 against 50; with 2%, about 111 against 21 (35 and 7); with 5%, about 107 against 1. One network, a couple of short runs each.
+`AGENTS.md` has all the measurements and their limits. In short, between one M4 Mac mini and one M5 MacBook: about 119 new pictures a second against 60 for Apple's High Performance mode, at about the same delay. With 2% of packets dropped, 119 against 14 to 27; with 5%, 119 (84 in one run of three) against 4 to 6. One network, two or three short runs each, random loss.
 
 **An experiment, off by default:** showing a scroll before its picture arrives. It cuts the delay to about 21 ms, but new rows flash blank until the real picture comes, which looks worse than the delay. `SCREENSHARE_PREDICTION=1` turns it on.
 
