@@ -48,14 +48,14 @@ final class Viewer {
     }
     func start() {
         hello = Hello.client(me, key)
-        Thread { Thread.current.qualityOfService = .userInteractive; while !self.closed { if let (p, _) = self.udp.receive() { autoreleasepool { self.got(p) } } } }.start()
+        Thread { Thread.current.qualityOfService = .userInteractive; while !self.closed { while nowMS() < self.held { usleep(500) }; if let (p, _) = self.udp.receive() { autoreleasepool { self.got(p) } } } }.start()
         udp.send(hello, to)
         let t = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "tick", qos: .userInteractive)); t.schedule(deadline: .now(), repeating: .milliseconds(4), leeway: .microseconds(500))
         var n = 0
         t.setEventHandler { n += 1; self.tick(n) }; t.resume(); timer = t
     }
     var timer: DispatchSourceTimer?
-    func send(_ m: Data) { if let s = sealer { udp.send(s.seal(m), to) } }
+    func send(_ m: Data) { if nowMS() < held { return }; if let s = sealer { udp.send(s.seal(m), to) } }
     func input(_ kind: UInt8, _ a: Double, _ b: Double, _ c: UInt32) {
         var a = a, b = b
         if kind == 0 { pointer = CGPoint(x: a, y: b) }
@@ -92,6 +92,7 @@ final class Viewer {
             guard let f = r.u32(), let i = r.u16(), let n = r.u16(), let k = r.u8(), let ts = r.u64(), n > 0, i < n else { return }
             lock.lock(); defer { lock.unlock() }
             guard f >= next, f < next &+ 600 || next == 0 else { return }
+            if i == 0, bestTrip < 1e8 { onTaken?(Double(ts) / 1000 - ahead, nowMS()) }
             let q = known(f, n)
             guard q.parts.count == n, q.parts[i] == nil else { return }
             q.parts[i] = r.rest(); q.missing -= 1; q.high = max(q.high, i)
@@ -130,7 +131,7 @@ final class Viewer {
             if let src = CGImageSourceCreateWithData(png as CFData, nil), let img = CGImageSourceCreateImageAtIndex(src, 0, nil), img.width <= 1024, img.height <= 1024 { onCursor(img, CGPoint(x: Double(hx), y: Double(hy)), CGSize(width: Double(w), height: Double(h))) }
         case 12:
             guard let n = r.u32() else { return }; lock.lock(); unacked.removeAll { $0.0 <= n }; lock.unlock()
-            if predict, let t = r.u64(), bestTrip < 1e8 { let here = Double(t) / 1000 - ahead; drawQ.async { self.guess.applied(n, here) } }
+            if let t = r.u64(), bestTrip < 1e8 { let here = Double(t) / 1000 - ahead; onApplied?(n, here); if predict { drawQ.async { self.guess.applied(n, here) } } }
         default: break
         }
     }
@@ -224,10 +225,11 @@ final class Viewer {
             self.decode.add(nowMS() - t); let taken = Double(stamp) / 1000 - self.ahead; self.drawQ.async { self.draw(img, taken) }
         }
     }
-    var onFrame: ((CVPixelBuffer) -> Void)?, onScene: ((UInt8, [Double]) -> Void)?, onShownFrame: ((Int, Int, Double) -> Void)?, drawn = 0 // for experiments
+    var onFrame: ((CVPixelBuffer) -> Void)?, onScene: ((UInt8, [Double]) -> Void)?, onShownFrame: ((Int, Int, Double) -> Void)?, onApplied: ((UInt32, Double) -> Void)?, onTaken: ((Double, Double) -> Void)?, drawn = 0 // for experiments
     /// Show scrolls before the other Mac's picture of them arrives.
     var predict = false, pointer = CGPoint.zero, restX = 0.0, restY = 0.0, texture: (CVPixelBuffer, CVMetalTexture)?
-    let guess = Ahead(); var deaf = 0.0 // for tests: a link that goes quiet until then
+    let guess = Ahead(); var deaf = 0.0, held = 0.0, leap = false // for tests: a link that loses or holds up everything until then; and no catching up smoothly
+    private var line: [(CVPixelBuffer, CVMetalTexture, Double, Int)] = [], current = 0
     private var waiting = 0, waitingSince = 0.0, again = false
     func draw(_ px: CVPixelBuffer, _ taken: Double) {
         onFrame?(px); drawn += 1
@@ -235,16 +237,21 @@ final class Viewer {
         var ref: CVMetalTexture?
         CVMetalTextureCacheCreateTextureFromImage(nil, cache!, px, nil, .bgra8Unorm, w, h, 0, &ref)
         guard let ref else { return }
-        texture = (px, ref); if predict { guess.picture(px, taken: taken) }
+        line.append((px, ref, taken, drawn)); if line.count > 30 { line.removeFirst() }
         render(); count += 1; shown += 1
         if !pictured { pictured = true; onPicture() }
         if !first, talk { first = true; print(String(format: "first picture after %.0f ms, asked again for %d", nowMS() - joined, nacks)) }
     }
-    /// Draws the newest state. Never lets drawings queue up for the screen: past two, the next one waits and shows whatever is newest then.
+    /// Draws the next picture, or the last one again. Never lets drawings queue up for the screen: past two, the next one waits.
+    /// Pictures held up on the way arrive all at once; showing only the newest would make the screen leap, so catch up over a few.
     func render() {
-        guard let (px, ref) = texture else { return }
         if waiting >= 2, nowMS() - waitingSince < 100 { again = true; return }
-        again = false
+        if !line.isEmpty {
+            let step = line.count < 3 || leap ? line.count : (line.count + 1) / 2, now = line[step - 1]; line.removeFirst(step)
+            texture = (now.0, now.1); current = now.3; if predict { guess.picture(now.0, taken: now.2) }
+        }
+        guard let (px, ref) = texture else { return }
+        again = !line.isEmpty
         let w = CVPixelBufferGetWidth(px), h = CVPixelBufferGetHeight(px)
         guard let tex = CVMetalTextureGetTexture(ref), let dr = layer.nextDrawable(), let cb = queue.makeCommandBuffer() else { return }
         let p = MTLRenderPassDescriptor(); p.colorAttachments[0].texture = dr.texture; p.colorAttachments[0].loadAction = .clear; p.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
@@ -262,7 +269,7 @@ final class Viewer {
             quad(d > 0 ? [l, t, r, t + d] : [l, b + d, r, b], [l, y, r, y])
         }
         e.endEncoding()
-        let t = nowMS(), id = drawn
+        let t = nowMS(), id = current
         waiting = nowMS() - waitingSince < 100 ? waiting + 1 : 1; waitingSince = t
         dr.addPresentedHandler { d in self.drawQ.async { self.waiting = max(0, self.waiting - 1); if self.again { self.render() } }; if d.presentedTime > 0 { self.onShownFrame?(id, shift, nowMS() - (CACurrentMediaTime() - d.presentedTime) * 1000); self.lock.lock(); self.toScreen.add(nowMS() - t - (CACurrentMediaTime() - d.presentedTime) * 1000); self.lock.unlock() } }
         cb.present(dr); cb.addCompletedHandler { _ in _ = (px, ref) }; cb.commit()

@@ -111,10 +111,14 @@ final class UDP {
         var cls: Int32 = 700 /* interactive video */; setsockopt(fd, SOL_SOCKET, SO_NET_SERVICE_TYPE, &cls, 4)
     }
     func bind(_ a: sockaddr_in) { var a = a; guard withUnsafePointer(to: &a, { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.bind(fd, $0, 16) } }) == 0 else { stop("port in use or address not here") } }
-    func send(_ d: Data, _ to: sockaddr_in) {
+    var refused = 0, bytes = 0 // packets macOS wouldn't take, and bytes sent
+    @discardableResult func send(_ d: Data, _ to: sockaddr_in) -> Bool {
         var to = to
-        d.withUnsafeBytes { p in _ = withUnsafePointer(to: &to) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { sendto(fd, p.baseAddress, p.count, 0, $0, 16) } } }
+        let n = d.withUnsafeBytes { p in withUnsafePointer(to: &to) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { sendto(fd, p.baseAddress, p.count, 0, $0, 16) } } }
+        if n < 0 { refused += 1; lastError = errno } else { bytes += n }
+        return n >= 0
     }
+    var lastError: Int32 = 0
     func receive() -> (Data, sockaddr_in)? {
         var buf = [UInt8](repeating: 0, count: 2048), from = sockaddr_in(), len = socklen_t(16)
         let n = withUnsafeMutablePointer(to: &from) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { recvfrom(fd, &buf, 2048, 0, $0, &len) } }

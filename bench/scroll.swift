@@ -29,7 +29,10 @@ func moved(_ px: CVPixelBuffer, _ area: [Double]) -> Int {
   }
   old = now; return best
 }
-func ask(_ d: Double) { mu.lock(); asks.append((nowMS(), d * 2)); mu.unlock(); v.input(5, 0, d, 0) }
+var sentAt: [(UInt32, Double)] = [], doneAt: [(UInt32, Double, Double)] = [], takenAt: [(Double, Double)] = []
+v.onApplied = { n, t in mu.lock(); if doneAt.last.map({ $0.0 < n }) ?? true { doneAt.append((n, t, nowMS())) }; mu.unlock() }
+v.onTaken = { t, here in mu.lock(); takenAt.append((t, here)); mu.unlock() }
+func ask(_ d: Double) { mu.lock(); asks.append((nowMS(), d * 2)); mu.unlock(); v.input(5, 0, d, 0); mu.lock(); sentAt.append((v.seq, nowMS())); mu.unlock() }
 func wait() { usleep(500_000); v.drawQ.sync {}; bq.sync {} }
 func part() -> ([(Double, Int)], [(Double, Double)]) { mu.lock(); defer { mu.unlock(); shows = []; asks = [] }; return (shows.map { ($0.0, place[min($0.1, place.count - 1)] + $0.2) }.sorted { $0.0 < $1.0 }, asks) }
 func pct(_ x: [Double], _ p: Double) -> String { let s = x.sorted(); return s.isEmpty ? "-" : String(format: "%.0f", s[min(s.count - 1, Int(Double(s.count) * p))]) }
@@ -50,14 +53,23 @@ Thread {
   v.input(0, xy[0] / xy[2], xy[1] / xy[3], 0); if !blind { v.send(Data([34])) }; sleep(1); wait(); _ = part()
   mu.lock(); print("prediction \(on ? "on" : blind ? "off, and no lookups on the mini" : "off"): area kind \(kind), \(area.map { String(format: "%.3f", $0) }.joined(separator: " "))"); var at = place.last!; mu.unlock()
   if bad { Thread { while true { usleep(1_100_000); v.deaf = nowMS() + 400; usleep(400_000) } }.start() }
+  v.leap = CommandLine.arguments.contains("leap")
+  if CommandLine.arguments.contains("stall") { Thread { while true { usleep(330_000); v.held = nowMS() + 120; usleep(120_000) } }.start() }
   if CommandLine.arguments.contains("lin") { // flicks, as a trackpad makes them
     for f in 0..<5 {
-      let way = f < 3 ? -1.0 : 1.0; usleep(300_000); v.drawQ.sync {}; bq.sync {}; mu.lock(); shows = []; asks = []; mu.unlock()
+      let way = f < 3 ? -1.0 : 1.0; usleep(300_000); v.drawQ.sync {}; bq.sync {}; mu.lock(); shows = []; asks = []; sentAt = []; doneAt = []; takenAt = []; mu.unlock()
       for i in 0..<110 { let d = (way * 60 * min(1, Double(i + 1) / 6) * exp(-Double(i) / 22)).rounded(); if d != 0 { ask(d) }; usleep(8_333) }
       wait(); mu.lock(); let s = shows.sorted { $0.0 < $1.0 }; mu.unlock()
       let pos = s.map { place[min($0.1, place.count - 1)] + $0.2 }; var back = 0, worst = 0
       for i in 1..<max(2, pos.count) where i < pos.count { let step = Double(pos[i] - pos[i - 1]) * way; if step < -1 { back += 1; worst = max(worst, Int(-step)) } }
       at = judge("flick \(way < 0 ? "down" : "up")", at)
+      let ts = s.map { $0.0 }.sorted(), gaps = zip(ts.dropFirst(), ts).map { $0 - $1 }.sorted(), moves = zip(pos.dropFirst(), pos).map { abs($0 - $1) }
+      print("      \(ts.count) pictures, longest wait \(Int(gaps.last ?? 0)) ms, waits over 30 ms: \(gaps.filter { $0 > 30 }.count), jumps: biggest \(moves.max() ?? 0) px, over 150 px: \(moves.filter { $0 > 150 }.count), asked again \(v.nacks), late to decode \(v.decode.text), loss now \(String(format: "%.3f", v.loss))")
+      mu.lock(); let done = doneAt, tk = takenAt, st = sentAt; mu.unlock()
+      let inLate = st.compactMap { a in done.first { $0.0 >= a.0 }.map { $0.1 - a.1 } }.sorted()
+      let from = st.first?.1 ?? 0, to = (st.last?.1 ?? 0) + 60, during = tk.filter { $0.0 > from && $0.0 < to }, tg = zip(during.dropFirst(), during).map { $0.0 - $1.0 }.sorted(), way2 = during.map { $0.1 - $0.0 }.sorted(), ig = zip(st.dropFirst(), st).map { $0.1 - $1.1 }.max() ?? 0
+      func q(_ x: [Double], _ p: Double) -> Int { x.isEmpty ? -1 : Int(x[min(x.count - 1, Int(Double(x.count) * p))]) }
+      print("      scroll reached the mini after \(q(inLate, 0.5)) ms, worst \(q(inLate, 1)); mini took pictures every \(q(tg, 0.5)) ms, longest gap \(q(tg, 1)); picture arrived after \(q(way2, 0.5)) ms, worst \(q(way2, 1)); my own input gap \(Int(ig))")
       print("      jumped backwards \(back) times (worst \(worst) px), biggest blank strip \(s.map { abs($0.2) }.max() ?? 0) px of \(Int(area[3] * 1964)), edges: \(v.guess.fixed), wrong guesses \(v.guess.wrong)")
     }
     v.close(); exit(0)

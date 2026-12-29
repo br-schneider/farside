@@ -196,8 +196,18 @@ With 5% loss and 0.4 s of silence in every 1.5 s, TextEdit: 21 ms, 1 wrong pictu
 - Chrome doesn't say how long a page is, so scrolling past the end can slide the page and snap it back, once, until a scroll that way works again. TextEdit does say, and doesn't do this.
 - Asking about Chrome's page turns on its accessibility mode, which may slow it. No effect seen in four runs, but the Wi-Fi was noisy.
 - Not tested: Safari, Electron apps, trackpad momentum by hand, zoomed pages, sideways scrolling (never predicted), windows overlapping the scrolling area, a really distant Mac.
-- `SCREENSHARE_NO_PREDICTION=1` turns it off. Measure with `bench/scroll.swift`, piping in `bench/scroll-page.sh text|web|site` run on the other Mac (`winat.swift` built there as `/tmp/screenshare-bench/winat`).
+- **Off by default since 2026-12-28.** Brett compared it with Apple's app in Linear and still saw blank flashes after the fix. Rows the viewer has never seen can only be blank, so this can be reduced but not removed. `SCREENSHARE_PREDICTION=1` turns it on. Measure with `bench/scroll.swift`, piping in `bench/scroll-page.sh text|web|site` run on the other Mac (`winat.swift` built there as `/tmp/screenshare-bench/winat`).
 - Not a new idea: Mosh does it for text, a 2008 paper by Lange and Dinda for remote displays, and there are patents, including on scrolling (US 9558013). Get those looked at before selling anything.
+
+### Jumpy flicks, prediction off, mini to MacBook, 2026-12-28
+
+Brett saw big flicks jump in Linear. Both Macs were on Wi-Fi, on the same channel. The cause was the link pausing for up to about 0.15 s at a time, both ways: in good flicks scrolls reached the mini in 3 to 4 ms, in bad ones up to 160 ms. It wasn't bandwidth (a plain test on UDP 60001 carried 150 Mbps with no loss), refused packets, or the encoder. In one of Brett's own sessions the sender also cut itself from 240 to 18 Mbps and took about 12 s to recover; that part is not fixed.
+
+The code made each pause worse by applying every late scroll at once and showing only the newest of the late pictures. Now the sender spreads late scrolls over a few steps and the viewer shows late pictures in a few steps. Nothing is added when nothing is late.
+
+With the same artificial 120 ms pause every 450 ms, five flicks each: biggest jump 360 to 664 px before, 154 to 284 after; pictures shown per flick 58 to 88 before, 80 to 108 after. Jumps over 150 px were about as common (15 and 13 in all). `--leap` on the sender and `leap` in `bench/scroll.swift` bring back the old behaviour. The "longest wait" that `bench/scroll.swift` prints can include the still moment after a flick, so don't quote it.
+
+Not known: what makes the Wi-Fi pause (the AirDrop radio is a suspect, untested), and whether Apple's app has the same pauses.
 
 ### Not covered yet
 

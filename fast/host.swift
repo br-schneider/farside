@@ -158,6 +158,7 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
         if testing { return } // the test never touches this Mac's own pointer or keys
         let r = CGDisplayBounds(display), at = CGPoint(x: r.minX + pointer.x * (r.width - 1), y: r.minY + pointer.y * (r.height - 1))
         func mouse(_ t: CGEventType, _ b: CGMouseButton) { let e = CGEvent(mouseEventSource: source, mouseType: t, mouseCursorPosition: at, mouseButton: b); if t != .mouseMoved { e?.setIntegerValueField(.mouseEventClickState, value: Int64(clicks)) }; e?.post(tap: .cghidEventTap) }
+        if kind != 0, kind != 5 { scrollLock.lock(); scroll(1); scrollLock.unlock() } // a click or key must land after the scrolls before it
         switch kind {
         case 0: buttons & 1 != 0 ? mouse(.leftMouseDragged, .left) : buttons & 2 != 0 ? mouse(.rightMouseDragged, .right) : buttons & 4 != 0 ? mouse(.otherMouseDragged, .center) : mouse(.mouseMoved, .left)
         case 1, 2:
@@ -169,10 +170,24 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
             if kind == 3 { down.insert(code) } else { down.remove(code) }
             e?.post(tap: .cghidEventTap)
         case 5: // whole points only, so carry the fraction to the next one
+            // Scrolls held up on the way arrive all at once. Do the first now and the rest over the next few moments, or the page leaps.
+            scrollLock.lock(); defer { scrollLock.unlock() }
             restX += Double(max(-4000, min(4000, a))); restY += Double(max(-4000, min(4000, b)))
-            let x = restX.rounded(.towardZero), y = restY.rounded(.towardZero); restX -= x; restY -= y
-            if x != 0 || y != 0 { CGEvent(scrollWheelEvent2Source: source, units: .pixel, wheelCount: 2, wheel1: Int32(y), wheel2: Int32(x), wheel3: 0)?.post(tap: .cghidEventTap) }
+            if flag("leap") || !easing && nowMS() - scrolledAt > 3 { scroll(1) } else if !easing { easing = true; ease() }
         default: break
+        }
+    }
+    let scrollLock = NSLock(), scrollQ = DispatchQueue(label: "scroll", qos: .userInteractive); var easing = false, scrolledAt = 0.0
+    /// Scrolls by this part of what is owed, in whole points. Holding scrollLock.
+    func scroll(_ part: Double) {
+        func take(_ rest: inout Double) -> Double { let all = rest.rounded(.towardZero), n = part >= 1 ? all : (all * part).rounded(.awayFromZero); rest -= n; return n }
+        let x = take(&restX), y = take(&restY); scrolledAt = nowMS()
+        if x != 0 || y != 0 { CGEvent(scrollWheelEvent2Source: source, units: .pixel, wheelCount: 2, wheel1: Int32(y), wheel2: Int32(x), wheel3: 0)?.post(tap: .cghidEventTap) }
+    }
+    func ease() {
+        scrollQ.asyncAfter(deadline: .now() + .milliseconds(8)) {
+            self.scrollLock.lock(); defer { self.scrollLock.unlock() }
+            self.scroll(0.3); if abs(self.restX) >= 1 || abs(self.restY) >= 1 { self.ease() } else { self.easing = false }
         }
     }
     func releaseAll() { for k in down { apply(4, 0, 0, UInt32(k)) }; if buttons & 1 != 0 { apply(2, Float(pointer.x), Float(pointer.y), 0) }; if buttons & 2 != 0 { apply(2, Float(pointer.x), Float(pointer.y), 1) }; if buttons & 4 != 0 { apply(2, Float(pointer.x), Float(pointer.y), 2) } }
@@ -234,7 +249,7 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
     func tidy() {
         lock.lock(); let gone = sealer != nil && nowMS() - heard > 5000; lock.unlock()
         if gone { leave("viewer gone") }
-        if count > 0 { print((flag("settle") ? "settle \(settle.text) ms, " : "") + "sent \(count) fps, capture \(toCapture.text) ms, encode \(toEncode.text) ms, \(size.text) KB, resent \(resent), limit \(Int(linkRate)) Mbps, skipped \(held)" + (testing ? ", square drew \(ticks)" : "")); ticks = 0; count = 0; if selftest { toEncode = Stage(); settle = Stage() } }
+        if count > 0 { print((flag("settle") ? "settle \(settle.text) ms, " : "") + "sent \(count) fps, capture \(toCapture.text) ms, encode \(toEncode.text) ms, \(size.text) KB, \(udp.bytes / 125_000) Mbps, refused \(udp.refused) (\(udp.lastError)), resent \(resent), limit \(Int(linkRate)) Mbps, skipped \(held)" + (testing ? ", square drew \(ticks)" : "")); ticks = 0; count = 0; udp.bytes = 0; if selftest { toEncode = Stage(); settle = Stage() } }
     }
 
     func capture(_ tries: Int = 20) {

@@ -23,7 +23,7 @@ An optional sender, Fast Screen Host, for the Mac you are controlling. It has it
 
 `AGENTS.md` has all the measurements and their limits. In short, between one M4 Mac mini and one M5 MacBook: about 115 new pictures a second against 60 for Apple's High Performance mode, at about the same delay. With 1% of packets dropped, about 113 against 50; with 2%, about 111 against 21 (35 and 7); with 5%, about 107 against 1. One network, a couple of short runs each.
 
-**Scrolls appear before the picture does.** The app moves the page the moment you scroll and corrects it when the real picture arrives: about 21 ms instead of 70 to 100, in TextEdit and one test website in Chrome. New rows show as a plain strip until they arrive, and scrolling past the end of a web page can slide and snap back.
+**An experiment, off by default:** showing a scroll before its picture arrives. It cuts the delay to about 21 ms, but new rows flash blank until the real picture comes, which looks worse than the delay. `SCREENSHARE_PREDICTION=1` turns it on.
 
 `bench/` holds the tools that time any screen sharing app from the outside.
 
