@@ -93,6 +93,7 @@ if let path = arg("host-key") {
     func alive(_ s: Sealer) -> Bool { for _ in 0..<20 { var w = Writer(); w.u8(24); w.u64(42); udp.send(s.seal(w.d), to); let end = nowMS() + 200; while nowMS() < end, let (p, _) = udp.receive() { if let m = s.open(p), m.first == 25 { return true } } }; return false }
     guard let s = join() else { check("joined the sender", false); exit(1) }
     check("joined the sender", alive(s))
+    if only == "stay" { let end = nowMS() + 1000 * (Double(arg("seconds") ?? "") ?? 4); while nowMS() < end { _ = alive(s); usleep(200_000) }; udp.send(s.seal(Data([28])), to); print("stayed"); exit(0) }
     for n in [UInt64.max, .max - 1, .max - 4095] as [UInt64] { stranger.send(forged(n), to) }; for _ in 0..<2000 { stranger.send(junk(Int(dice.roll() % 300) + 1), to) }
     check("the sender survives a stranger", alive(s))
     let copied = Hello.client(Curve25519.KeyAgreement.PrivateKey(), key); for _ in 0..<5 { stranger.send(copied, to) }; usleep(200_000)

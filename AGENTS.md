@@ -370,6 +370,8 @@ The language guide is `~/.blood/default/share/skill/SKILL.md`, plus `blood guide
 
 **Always-on mode** (`host --serve`): the sender waits with no extra display. When a viewer connects it makes one the viewer's size, makes it the main display and mirrors the real monitors to it, then puts everything back when the viewer leaves. The display change is `forAppOnly`, so macOS undoes it if the sender dies (checked with `kill -9`). macOS refuses display changes while the last connection's display is still going away (error 1001), so the change is retried for 3 seconds. Six quick reconnections all worked, first picture in 0.7 to 1.6 s. The real monitor shows the shared screen while connected; it is not blanked.
 
+**Sleep and lock.** The sender keeps the screen on only while a viewer is connected (`keepScreenOn`); while waiting it only asks macOS not to slow it down, which lets both the screen and the Mac sleep. Up to 0.1.1 it kept them on from the moment it opened, so the Mac never locked itself either. When a viewer connects to a sleeping screen, the sender wakes it before making its display, and goes on without it after 2 seconds, because the app gives up after 4 with no picture. Checked on the mini on 2026-12-30: locked, screen off for 39 seconds, then connected from the MacBook. The screen woke in 200 ms, the lock screen showed and took the password. Once, after a short sleep. Not tested: a Mac that is asleep itself, or the login window before anyone has logged in. `app/test.sh` checks what the sender holds before, during and after a connection.
+
 ## Next steps
 
 Decided 2026-12-28: our own optional sender for the remote Mac (`fast/`), with Apple's server as the fallback for Macs without it.
@@ -413,7 +415,7 @@ The signing key is made on each Mac and kept in `~/.config/mac-screen-sharing/`,
 - `fast/update.swift` has the update code. It compiles to nothing unless `FARSIDE_SPARKLE` is set, so a build from source needs no Sparkle.
 - Farside Host waits until nobody is connected, and never updates after "Disconnect", because reopening would allow connections again.
 - `VERSION` is the only place the version is written.
-- The two scroll checks in `app/test.sh` fail on the mini (the made-up scroll never arrives, cause unknown; all 55 checks passed on the MacBook on 2026-12-29). Run the suite there by hand, and if only those two fail, release with `SKIP_TESTS=1`.
+- The two scroll checks in `app/test.sh` fail on the mini (the made-up scroll never arrives, cause unknown; all 55 checks passed on the MacBook on 2026-12-29). Run the suite there by hand, and if only those two fail, release with `SKIP_TESTS=1`. The suite starts its senders with `--bind 127.0.0.1`, because a saved address from the installed Farside Host otherwise makes them unreachable and fails a dozen checks.
 - The bundle identifiers changed to `io.github.br-schneider.farside` and `.farside-host` before the first release, so permissions given to earlier builds must be given again.
 - Settings can be saved instead of passed: `defaults write io.github.br-schneider.farside-host mbps 25`, also `bind`, `port` and `key`.
 

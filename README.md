@@ -14,6 +14,8 @@ You need Apple silicon and macOS 15 or later. It has only been tested on macOS 2
 2. On the Mac you sit at, drag **Farside** to Applications.
 3. On the Mac you want to control, drag **Farside Host** to Applications and open it. Allow Screen Recording and Accessibility when macOS asks. Its window shows the pairing code and address to type into Farside. To have it start by itself, choose "Open at Login" in its menu bar item.
 
+Farside Host keeps the other Mac's screen on only while someone is connected, and wakes it when you connect. The rest of the time that Mac follows its own sleep settings. If the whole Mac goes to sleep, Farside may not reach it, so to connect at any time, turn on "Prevent automatic sleeping when the display is off" in System Settings.
+
 Away from home, the two Macs need to reach each other privately, for example with [Tailscale](https://tailscale.com). Farside Host ignores connections from public internet addresses.
 
 macOS asks again from time to time whether Farside Host may record the screen, so on a Mac nobody sits at, keep another way in, such as Apple's own Screen Sharing.

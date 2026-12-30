@@ -3,6 +3,7 @@
 // --serve: wait with no extra display, and make one the viewer's size only while it is connected.
 import AppKit
 import CryptoKit
+import IOKit.pwr_mgt
 import ScreenCaptureKit
 import ServiceManagement
 import SystemConfiguration
@@ -66,8 +67,17 @@ if let v = arg("virtual") {
     guard makeDisplay(n[0], n[1], n[2], tries: 40) else { stop("macOS refused the virtual display") }
 }
 
+var userActivity = IOPMAssertionID(0)
 // Without this macOS treats the sender as an idle background app and slows it down.
-let awake = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .latencyCritical, .idleDisplaySleepDisabled], reason: "sending the screen")
+var activity = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep, reason: "waiting for a viewer"), screenKeptOn = false
+func keepScreenOn(_ on: Bool) {
+    guard on != screenKeptOn else { return }
+    let old = activity; screenKeptOn = on
+    activity = ProcessInfo.processInfo.beginActivity(options: on ? [.userInitiated, .latencyCritical, .idleDisplaySleepDisabled] : .userInitiatedAllowingIdleSystemSleep, reason: on ? "sending the screen" : "waiting for a viewer")
+    ProcessInfo.processInfo.endActivity(old); if !on, userActivity != 0 { IOPMAssertionRelease(userActivity); userActivity = 0 }; print(on ? "keeping the screen on" : "the screen may sleep")
+}
+if !serving { keepScreenOn(true) }
+func wakeScreen() { IOPMAssertionDeclareUserActivity("a viewer connected" as CFString, kIOPMUserActiveLocal, &userActivity) }
 
 final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
     let udp = UDP(), lock = NSLock(), encodeQ = DispatchQueue(label: "encode", qos: .userInteractive), sendQ = DispatchQueue(label: "send", qos: .userInteractive)
@@ -130,7 +140,7 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
         if opened == nil, let new, let first = new.open(p) {
             releaseAll()
             lock.lock(); guard coming === new else { lock.unlock(); return }; coming = nil; peer = from; sealer = new; heard = nowMS(); wantKey = true; applied = 0; sentPackets = [:]; loss = 0.05 /* until the viewer says; the first picture is the worst one to lose part of */; sceneOn = false; restX = 0; restY = 0; lock.unlock(); sendQ.async { pace_start(&self.pace, Double(mbps)); self.linkRate = 240; self.video = Double(mbps); self.encodeQ.async { self.setQuality() } }
-            DispatchQueue.main.async { self.cursorSeed = -1; self.clip.reset(offer: false) } // a new viewer needs the pointer again
+            DispatchQueue.main.async { self.matchScreenToViewer(); self.cursorSeed = -1; self.clip.reset(offer: false) } // a new viewer needs the pointer again
             print("viewer connected")
             if !serving { DispatchQueue.main.async { self.stream == nil ? self.capture() : self.again() } } // serving waits for the size
             opened = first
@@ -228,10 +238,18 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
         stream?.stopCapture { _ in }; stream = nil
         if !shape.isEmpty { shape = []; giveBack() }
     }
+    var wakingSince: Double?
+    func matchScreenToViewer() { lock.lock(); let on = sealer != nil; lock.unlock(); keepScreenOn(on || !serving) }
+    func stillWaking() -> Bool {
+        guard CGDisplayIsAsleep(CGMainDisplayID()) != 0 else { if let t = wakingSince { print("the screen woke after \(Int(nowMS() - t)) ms"); wakingSince = nil }; return false }
+        if wakingSince == nil { wakingSince = nowMS(); print("waking the screen"); wakeScreen() }
+        guard nowMS() - wakingSince! >= 2000 else { return true }
+        print("the screen didn't wake, going on without it"); wakingSince = nil; return false
+    }
     func open(_ w: UInt32, _ h: UInt32, _ rate: UInt32) { // main thread
         if opening { return }
         if shape == [w, h, rate], stream != nil { return }
-        guard nowMS() >= retryAt else { return }
+        guard nowMS() >= retryAt, !stillWaking() else { return }
         guard CGPreflightScreenCaptureAccess() else { failed("Screen Recording isn't allowed yet"); return }
         opening = true; stream?.stopCapture { _ in }; stream = nil
         if virtualDisplay != nil { virtualDisplay = nil }
@@ -245,6 +263,7 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
     func leave(_ why: String) { // main thread
         lock.lock(); let had = sealer != nil; sealer = nil; coming = nil; peer = nil; lock.unlock()
         if had { print(why) }
+        wakingSince = nil; matchScreenToViewer()
         releaseAll(); stream?.stopCapture { _ in }; stream = nil
         if serving, !shape.isEmpty { shape = []; opening = false; encodeQ.sync { lastPicture = nil }; giveBack() }
     }
@@ -286,6 +305,7 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
     func tidy() {
         lock.lock(); let gone = sealer != nil && nowMS() - heard > 5000; lock.unlock()
         if gone { leave("viewer gone") }
+        matchScreenToViewer()
         if count > 0 { print((flag("settle") ? "settle \(settle.text) ms, " : "") + "sent \(count) fps, capture \(toCapture.text) ms, encode \(toEncode.text) ms, \(size.text) KB, \(udp.bytes / 125_000) Mbps, refused \(udp.refused) (\(udp.lastError)), resent \(resent), limit \(Int(linkRate)) Mbps (lowest \(Int(slowest)), bad \(badReports)), picture \(Int(video)) Mbps (lowest \(Int(poorest))), link late \(Int(backedUp)) ms, skipped \(held)" + (testing ? ", square drew \(ticks)" : "")); ticks = 0; count = 0; udp.bytes = 0; slowest = linkRate; poorest = video; backedUp = 0; if selftest { toEncode = Stage(); settle = Stage() } }
     }
 
