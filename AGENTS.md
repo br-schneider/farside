@@ -64,7 +64,11 @@ Ignore `gaps_over_25ms` on a 120 Hz display: a frame one refresh late is exactly
 | ⌘M, ⌘H | minimizes or hides the window | reaches our code |
 | ⌘Space, ⌘Tab | taken by macOS | reaches our code |
 
-Capture is two calls, with no change to Blood: swap `NSApp.mainMenu` for an empty menu, and call `PushSymbolicHotKeyMode(kHIHotKeyModeAllDisabled)`. Undo both to release. macOS restores its own shortcuts whenever the app is not in front. The second call needs Accessibility permission and does nothing, silently, without it. The test inherited that from the terminal; the real app must ask for its own. Key presses were synthetic. Not tested: a physical keyboard, Mission Control keys, screenshots, and media keys. The way out is pressing both ⌘ keys together.
+Capture is two calls, with no change to Blood: swap `NSApp.mainMenu` for an empty menu, and call `PushSymbolicHotKeyMode(kHIHotKeyModeAllDisabled)`. Undo both to release. macOS restores its own shortcuts whenever the app is not in front. The second call needs Accessibility permission and does nothing, silently, without it. The test inherited that from the terminal; the real app must ask for its own. Key presses were synthetic. Not tested: screenshots and media keys. The way out is pressing both ⌘ keys together.
+
+**Keys macOS drops, 2026-12-30.** With capture on, the Mission Control (160), Launchpad (131) and Spotlight (177) keys reach no app at all: macOS drops them after the session event taps. `catch_dropped_keys` in `app/session.m` takes them from a tap that is only on while capturing and has its own thread. Brett confirmed F3 and F4 with a real MacBook keyboard. Volume, brightness and playback keys stay on the Mac you sit at.
+
+**The permission.** Capture and the tap both need Accessibility, which macOS 27 calls System & App Protection Override. Without it everything else works and ⌘Tab and F3 quietly stay on this Mac, which is what happened on Brett's MacBook after the identifiers changed. The app now asks before the first connection (`set_up_shortcuts`), carries on by itself once it's allowed, and says so in the window title if it was skipped. Brett went through it on the MacBook with the permission turned off first, and it worked. The title note hasn't been seen on a real connection.
 
 ### Delay on a real session, 2026-12-28
 

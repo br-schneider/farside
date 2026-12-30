@@ -11,8 +11,8 @@ It connects, shows the screen, and sends keyboard, mouse and scroll. It is an ea
 You need Apple silicon and macOS 15 or later. It has only been tested on macOS 27.3.
 
 1. Download `Farside.dmg` from the [latest release](https://github.com/br-schneider/farside/releases/latest).
-2. On the Mac you sit at, drag **Farside** to Applications.
-3. On the Mac you want to control, drag **Farside Host** to Applications and open it. Allow Screen Recording and Accessibility when macOS asks. Its window shows the pairing code and address to type into Farside. To have it start by itself, choose "Open at Login" in its menu bar item.
+2. On the Mac you sit at, drag **Farside** to Applications and open it. It asks for the permission that lets shortcuts like ⌘Tab and F3 reach the other Mac, and opens the right page in System Settings. macOS 27 calls it System & App Protection Override; older versions call it Accessibility.
+3. On the Mac you want to control, drag **Farside Host** to Applications and open it. Allow screen recording and control of the Mac (the same permission as above) when macOS asks. Its window shows the pairing code and address to type into Farside. To have it start by itself, choose "Open at Login" in its menu bar item.
 
 Farside Host keeps the other Mac's screen on only while someone is connected, and wakes it when you connect. The rest of the time that Mac follows its own sleep settings. If the whole Mac goes to sleep, Farside may not reach it, so to connect at any time, turn on "Prevent automatic sleeping when the display is off" in System Settings.
 
@@ -25,7 +25,7 @@ macOS asks again from time to time whether Farside Host may record the screen, s
 ## What works
 
 - Logging in with the Mac's normal account, and an encrypted connection
-- Your whole keyboard goes to the remote Mac, including ⌘Q, ⌘Tab and ⌘Space
+- Your whole keyboard goes to the remote Mac, including ⌘Q, ⌘Tab, ⌘Space and the Mission Control key, once you allow Farside in System Settings
 - Pressing both ⌘ keys together gives your keyboard back; clicking the picture sends it to the remote Mac again
 
 ## What doesn't yet
@@ -66,7 +66,7 @@ blood build app.main -o ./app
 ./app
 ```
 
-Turn on Screen Sharing or Remote Management on the other Mac, then enter its address, your account name and password. macOS will ask for Accessibility permission, which is needed to send shortcuts like ⌘Tab.
+Turn on Screen Sharing or Remote Management on the other Mac, then enter its address, your account name and password. Farside will ask for the permission it needs to send shortcuts like ⌘Tab.
 
 `./app/test.sh` checks the login code against published test vectors and runs the app against a stand-in server on your own Mac.
 

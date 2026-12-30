@@ -23,7 +23,7 @@ run() { # mode port, text the client or server must print
 }
 need() { if grep -q -- "$2" "$D/$1".*; then echo "ok    $1: $2"; else echo "FAIL  $1: $2"; bad=1; fi; }
 run ok 6100
-for t in "password accepted" "buttons=1 at 320,400" "key down sym=61 code=0" "key down sym=71 code=12" "scroll points=0,-30" "released the keyboard: yes"; do need ok "$t"; done
+for t in "password accepted" "buttons=1 at 320,400" "key down sym=61 code=0" "key down sym=71 code=12" "code=160" "scroll points=0,-30" "released the keyboard: yes"; do need ok "$t"; done
 if grep -q "sym=7a" "$D/ok.srv"; then echo "FAIL  a key leaked after release"; bad=1; else echo "ok    ok: nothing sent after release"; fi
 run wrong 6101 & run imposter 6102 & run tamper 6103 & run weak 6104 & wait
 need wrong "password wasn't accepted"; need imposter "could not prove it is your Mac"
@@ -35,7 +35,7 @@ head -c 32 /dev/urandom >"$D/key"; head -c 32 /dev/urandom >"$D/other"; chmod 60
 SCREENSHARE_TEST_PASSWORD= SCREENSHARE_FAST_PORT=6110 SCREENSHARE_FAST_TEST_KEY="$D/key" ./app >"$D/fast.cli" 2>&1 && echo "ok    fast: showed pictures" || { echo "FAIL  fast: no pictures"; bad=1; }
 SCREENSHARE_TEST_PASSWORD= SCREENSHARE_FAST_PORT=6110 SCREENSHARE_FAST_TEST_KEY="$D/other" ./app >"$D/stranger.cli" 2>&1 || true
 wait
-need fast "viewer connected"; need fast "input 1 0 x1 at 2"; need fast "input 2 0 x1"; need fast "input 3 0"; need fast "input 3 55"; need fast "input 3 12"; need fast "input 5"; need fast "released the keyboard: yes"; need fast "viewer left"
+need fast "viewer connected"; need fast "input 1 0 x1 at 2"; need fast "input 2 0 x1"; need fast "input 3 0"; need fast "input 3 55"; need fast "input 3 12"; need fast "input 3 160"; need fast "input 4 160"; need fast "input 5"; need fast "released the keyboard: yes"; need fast "viewer left"
 if grep -q "input 3 6 " "$D/fast.srv"; then echo "FAIL  fast: a key leaked after release"; bad=1; else echo "ok    fast: nothing sent after release"; fi
 if awk '/input 4 58 /{up=1} /input 1 1 /{exit !up} END{if(!up)exit 1}' "$D/fast.srv"; then echo "ok    fast: let go of a key whose release never came"; else echo "FAIL  fast: a key stayed held during a click"; bad=1; fi
 need stranger "didn't answer"

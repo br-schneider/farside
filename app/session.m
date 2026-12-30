@@ -224,7 +224,7 @@ static void login(NSString *password, uint8_t wrap[16]) {
 }
 
 // ---- input; NSEvents are read as AppKit hands them over, before Blood sees them
-static bool capturing, user_released;
+static _Atomic bool capturing, user_released;
 static NSMenu *menus;
 static void *hotkeys;
 static NSMutableDictionary<NSNumber *, NSNumber *> *held_keys;
@@ -294,9 +294,50 @@ static void let_go(void) {
         [held_keys removeObjectForKey:code];
     }
 }
+static void key_changed(uint16_t code, uint32_t sym, bool down) {
+    NSNumber *before = held_keys[@(code)];
+    if (down) {
+        if (!capturing || !can_send()) return;
+        uint32_t s = before ? before.unsignedIntValue : sym;
+        held_keys[@(code)] = @(s);
+        send_key(s, code, LMGetKbdType(), true);
+    } else if (before) {
+        [held_keys removeObjectForKey:@(code)];
+        send_key(before.unsignedIntValue, code, LMGetKbdType(), false);
+    }
+}
+enum { MISSION_CONTROL_KEY = 160, LAUNCHPAD_KEY = 131, SPOTLIGHT_KEY = 177 };
+static bool macos_drops(int64_t code) { return code == MISSION_CONTROL_KEY || code == LAUNCHPAD_KEY || code == SPOTLIGHT_KEY; }
+static CFMachPortRef dropped_keys_tap;
+static CGEventRef catch_dropped_key(CGEventTapProxy proxy, CGEventType type, CGEventRef e, void *unused) {
+    if (type == kCGEventTapDisabledByTimeout) { if (capturing) CGEventTapEnable(dropped_keys_tap, true); return e; }
+    if (type != kCGEventKeyDown && type != kCGEventKeyUp) return e;
+    int64_t code = CGEventGetIntegerValueField(e, kCGKeyboardEventKeycode);
+    if (!capturing || !macos_drops(code)) return e;
+    dispatch_async(dispatch_get_main_queue(), ^{ key_changed((uint16_t)code, 0, type == kCGEventKeyDown); });
+    return NULL;
+}
+static void catch_dropped_keys(bool on) {
+    if (on && !dropped_keys_tap) {
+        dropped_keys_tap = CGEventTapCreate(kCGSessionEventTap, kCGHeadInsertEventTap, kCGEventTapOptionDefault, CGEventMaskBit(kCGEventKeyDown) | CGEventMaskBit(kCGEventKeyUp), catch_dropped_key, NULL);
+        if (!dropped_keys_tap) return;
+        NSThread *t = [[NSThread alloc] initWithBlock:^{
+            CFRunLoopSourceRef source = CFMachPortCreateRunLoopSource(NULL, dropped_keys_tap, 0);
+            CFRunLoopAddSource(CFRunLoopGetCurrent(), source, kCFRunLoopCommonModes);
+            CFRunLoopRun();
+        }];
+        t.qualityOfService = NSQualityOfServiceUserInteractive;
+        [t start];
+    }
+    if (dropped_keys_tap) CGEventTapEnable(dropped_keys_tap, on);
+}
 static void set_title(NSString *hint) {
     bool numeric = [server rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@"0123456789.:"].invertedSet].location == NSNotFound;
     win.title = [NSString stringWithFormat:@"%@ (%@)", numeric ? server : [server componentsSeparatedByString:@"."][0], hint];
+}
+static NSString *capture_hint(void) {
+    if (!capturing) return @"click to control";
+    return AXIsProcessTrusted() ? @"press both \u2318 keys to release the keyboard" : @"\u2318Tab and F3 stay on this Mac, allow Farside in Privacy & Security to send them";
 }
 static void set_capture(bool on) {
     if (on == capturing) return;
@@ -305,13 +346,15 @@ static void set_capture(bool on) {
         menus = NSApp.mainMenu;
         NSApp.mainMenu = [[NSMenu alloc] init];
         hotkeys = PushSymbolicHotKeyMode(kHIHotKeyModeAllDisabled);
+        catch_dropped_keys(true);
     } else {
+        catch_dropped_keys(false);
         release_all();
         if (hotkeys) PopSymbolicHotKeyMode(hotkeys);
         hotkeys = NULL;
         NSApp.mainMenu = menus;
     }
-    set_title(on ? @"press both \u2318 keys to release the keyboard" : @"click to control");
+    set_title(capture_hint());
 }
 
 static CGRect fit_rect(void) { // top-left origin, points
@@ -416,20 +459,8 @@ static void observe(NSEvent *e) {
     uint16_t x, y;
     switch (e.type) {
         case NSEventTypeFlagsChanged: modifiers(e); break;
-        case NSEventTypeKeyDown: {
-            if (!capturing || !can_send()) break;
-            uint32_t sym = held_keys[@(e.keyCode)] ? held_keys[@(e.keyCode)].unsignedIntValue : keysym(e);
-            held_keys[@(e.keyCode)] = @(sym);
-            send_key(sym, e.keyCode, LMGetKbdType(), true);
-            break;
-        }
-        case NSEventTypeKeyUp: {
-            NSNumber *sym = held_keys[@(e.keyCode)];
-            if (!sym) break;
-            [held_keys removeObjectForKey:@(e.keyCode)];
-            send_key(sym.unsignedIntValue, e.keyCode, LMGetKbdType(), false);
-            break;
-        }
+        case NSEventTypeKeyDown: key_changed(e.keyCode, keysym(e), true); break;
+        case NSEventTypeKeyUp: key_changed(e.keyCode, 0, false); break;
         case NSEventTypeLeftMouseDown: case NSEventTypeRightMouseDown: case NSEventTypeOtherMouseDown: {
             if (!locate(e, &x, &y)) break; // title bar
             if (!capturing) { user_released = false; set_capture(true); }
@@ -851,7 +882,7 @@ static NSString *watch_fast(void) {
         frames = taken = fast_shown();
         if (state != LIVE) { state = LIVE; live_at = CACurrentMediaTime() - 10; }
         pthread_mutex_unlock(&mu);
-        if (before != 3 && fast_deadline == 0) set_title(capturing ? @"press both \u2318 keys to release the keyboard" : @"click to control");
+        if (before != 3 && fast_deadline == 0) set_title(capture_hint());
         fast_deadline = 0;
     } else if (before == 3) {
         set_title(@"connection lost, trying again\u2026"); // the link keeps calling until the other Mac answers
@@ -917,6 +948,34 @@ static bool ask(NSString *note) {
         return true;
     }
 }
+@interface ShortcutSetup : NSObject
+@end
+@implementation ShortcutSetup
+- (void)openSettings {
+    AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)@{ (__bridge id)kAXTrustedCheckOptionPrompt: @YES });
+    [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:@"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"]];
+}
+- (void)continueOnceAllowed:(NSTimer *)t { if (AXIsProcessTrusted()) { [t invalidate]; [NSApp stopModalWithCode:NSModalResponseContinue]; } }
+@end
+static void set_up_shortcuts(void) {
+    if (AXIsProcessTrusted() || [saved boolForKey:@"skipShortcutSetup"]) return;
+    ShortcutSetup *setup = [[ShortcutSetup alloc] init];
+    NSAlert *a = [[NSAlert alloc] init];
+    a.messageText = @"Send your shortcuts to the other Mac";
+    a.informativeText = @"macOS keeps shortcuts like \u2318Tab, \u2318Space and F3 on this Mac until you allow Farside to pass them on.\n\nClick Open Settings, then turn on Farside in the list. This window closes by itself once it's on.\n\nmacOS calls this full control of your Mac. Farside uses it only to pass your keys on while you're controlling the other Mac.";
+    NSButton *open = [a addButtonWithTitle:@"Open Settings"];
+    [a addButtonWithTitle:@"Not Now"];
+    open.target = setup; open.action = @selector(openSettings);
+    a.showsSuppressionButton = YES;
+    a.suppressionButton.title = @"Don't ask again";
+    NSTimer *t = [NSTimer timerWithTimeInterval:0.5 target:setup selector:@selector(continueOnceAllowed:) userInfo:nil repeats:YES];
+    [NSRunLoop.mainRunLoop addTimer:t forMode:NSModalPanelRunLoopMode];
+    [NSApp activateIgnoringOtherApps:YES];
+    NSModalResponse answer = [a runModal];
+    [t invalidate]; [a.window orderOut:nil];
+    if (answer == NSAlertSecondButtonReturn && a.suppressionButton.state == NSControlStateValueOn) [saved setBool:YES forKey:@"skipShortcutSetup"];
+    [NSApp activateIgnoringOtherApps:YES];
+}
 static NSString *setting(const char *name, NSString *otherwise) { const char *v = getenv(name); return v && *v ? @(v) : otherwise; }
 
 uint64_t ss_start(uint64_t h) {
@@ -957,7 +1016,7 @@ uint64_t ss_start(uint64_t h) {
         return k.length == 32 && begin_fast(k);
     }
     if (!fast_installed()) return 0;
-    if (!AXIsProcessTrusted()) AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)@{ (__bridge id)kAXTrustedCheckOptionPrompt: @YES });
+    set_up_shortcuts();
     NSData *paired = key_for(server);
     if (paired && begin_fast(paired)) return 1;
     return ask(nil) ? 1 : 0;
@@ -1049,7 +1108,7 @@ static void test_input(void) {
             CGEventSetLocation(e, CGPointMake(at.origin.x, NSScreen.screens[0].frame.size.height - at.origin.y));
             CGEventPostToPid(getpid(), e); CFRelease(e); break; }
         case 6: key(kVK_Option, true, kCGEventFlagMaskAlternate | 0x20); break; // its release never comes
-        case 7: break;
+        case 7: for (int down = 1; down >= 0; down--) { CGEventRef e = CGEventCreateKeyboardEvent(NULL, MISSION_CONTROL_KEY, down); CGEventSetFlags(e, 0); CGEventPost(kCGSessionEventTap, e); CFRelease(e); } break;
         case 8: mouse(NSEventTypeRightMouseDown); mouse(NSEventTypeRightMouseUp); break;
         case 9: key(kVK_Command, true, cmd); key(kVK_RightCommand, true, both); break;
         case 10: fprintf(stderr, "both command keys released the keyboard: %s\n", capturing ? "NO" : "yes"); key(kVK_ANSI_Z, true, 0); key(kVK_ANSI_Z, false, 0); break;
