@@ -19,7 +19,7 @@ Sign in once with the Mac's normal account; full screen with no toolbar; ⌘Tab 
 
 ## Status
 
-First released on 2026-12-29, now 0.1.2 (2026-12-30): two signed apps, Farside and Farside Host, that update themselves. The current numbers are under "Against Apple's app again, final version" and "Against Parsec"; everything before those is history. What's left is under "Next steps" and "Releases and updates".
+First released on 2026-12-29, now 0.1.3 (2026-12-30): two signed apps, Farside and Farside Host, that update themselves. The current numbers are under "Against Apple's app again, final version" and "Against Parsec"; everything before those is history. What's left is under "Next steps" and "Releases and updates".
 
 How it started: playback passed on both Macs, and every ⌘ shortcut tested can be captured. The app in `app/` logs in, encrypts, shows the screen and sends input, and was confirmed working by hand against a real Mac mini (M4, macOS 27.3.1) on 2026-12-28, over a direct Tailscale link on a home network. Login and encryption took 0.69 s. The mini sent its full 5120x2880 screen, at 2 to 15 pictures a second over the first minute. That rate depends on how much the screen was changing, so it is not a speed limit.
 
