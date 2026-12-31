@@ -1118,7 +1118,8 @@ static void test_input(void) {
         case 0: mouse(NSEventTypeMouseMoved); break;
         case 1: mouse(NSEventTypeLeftMouseDown); break;
         case 2: mouse(NSEventTypeLeftMouseUp); break;
-        case 3: key(kVK_ANSI_A, true, 0); key(kVK_ANSI_A, false, 0); break;
+        case 3: { CGEventFlags shift = kCGEventFlagMaskShift | 0x2; key(kVK_ANSI_A, true, 0); key(kVK_ANSI_A, false, 0); // then a capital, all at once
+            key(kVK_Shift, true, shift); key(kVK_ANSI_S, true, shift); key(kVK_ANSI_S, false, shift); key(kVK_Shift, false, 0); key(kVK_ANSI_D, true, 0); key(kVK_ANSI_D, false, 0); break; }
         case 4: key(kVK_Command, true, cmd); for (int i = 0; i < 4; i++) { CGKeyCode c = (CGKeyCode[]){kVK_ANSI_Q, kVK_ANSI_W, kVK_ANSI_H, kVK_ANSI_M}[i]; key(c, true, cmd); key(c, false, cmd); } key(kVK_Command, false, 0); break;
         case 5: { CGEventRef e = CGEventCreateScrollWheelEvent(NULL, kCGScrollEventUnitPixel, 2, -30, 0);
             NSRect at = [win convertRectToScreen:NSMakeRect(mid.x, mid.y, 0, 0)];

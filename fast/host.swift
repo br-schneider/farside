@@ -190,24 +190,35 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
     }
     let source = CGEventSource(stateID: .hidSystemState)
     let inputLock = NSRecursiveLock()
+    // macOS fills in the held keys from what has already taken effect. Keys that arrive together are too quick for it: a letter
+    // right behind Shift came out small, and one right behind a release left the key stuck down. So every event says it itself.
+    static let modifiers: [UInt16: UInt64] = [56: 0x20002, 60: 0x20004, 59: 0x40001, 62: 0x42000, 58: 0x80020, 61: 0x80040, 55: 0x100008, 54: 0x100010]
+    static let anyModifier = modifiers.values.reduce(0, |)
+    var holding: UInt64 = 0 // changed holding both inputLock and scrollLock, so either is enough to read it
+    func post(_ e: CGEvent?) {
+        guard let e else { return }
+        e.flags = CGEventFlags(rawValue: e.flags.rawValue & ~Self.anyModifier | holding); e.post(tap: .cghidEventTap)
+    }
     func apply(_ kind: UInt8, _ a: Float, _ b: Float, _ c: UInt32) {
         inputLock.lock(); defer { inputLock.unlock() }
         if kind <= 2 { pointer = CGPoint(x: Double(min(max(a, 0), 1)), y: Double(min(max(b, 0), 1))) }
-        if flag("log-input"), kind != 0 { print("input \(kind) \(c & 0xff) x\(c >> 8) at \(Int(a * 1000)),\(Int(b * 1000))") }
+        let code = UInt16(truncatingIfNeeded: c)
+        if kind != 0, kind != 5, !testing { scrollLock.lock(); scroll(1); scrollLock.unlock() } // a click or key must land after the scrolls before it
+        if kind == 3 || kind == 4 {
+            if kind == 3 { down.insert(code) } else { down.remove(code) }
+            scrollLock.lock(); holding = down.reduce(0) { $0 | (Self.modifiers[$1] ?? 0) }; scrollLock.unlock()
+        }
+        if flag("log-input"), kind != 0 { print("input \(kind) \(c & 0xff) x\(c >> 8) at \(Int(a * 1000)),\(Int(b * 1000)) holding \(String(holding, radix: 16))") }
         if testing { return } // the test never touches this Mac's own pointer or keys
         let r = CGDisplayBounds(display), at = CGPoint(x: r.minX + pointer.x * (r.width - 1), y: r.minY + pointer.y * (r.height - 1))
-        func mouse(_ t: CGEventType, _ b: CGMouseButton) { let e = CGEvent(mouseEventSource: source, mouseType: t, mouseCursorPosition: at, mouseButton: b); if t != .mouseMoved { e?.setIntegerValueField(.mouseEventClickState, value: Int64(clicks)) }; e?.post(tap: .cghidEventTap) }
-        if kind != 0, kind != 5 { scrollLock.lock(); scroll(1); scrollLock.unlock() } // a click or key must land after the scrolls before it
+        func mouse(_ t: CGEventType, _ b: CGMouseButton) { let e = CGEvent(mouseEventSource: source, mouseType: t, mouseCursorPosition: at, mouseButton: b); if t != .mouseMoved { e?.setIntegerValueField(.mouseEventClickState, value: Int64(clicks)) }; post(e) }
         switch kind {
         case 0: buttons & 1 != 0 ? mouse(.leftMouseDragged, .left) : buttons & 2 != 0 ? mouse(.rightMouseDragged, .right) : buttons & 4 != 0 ? mouse(.otherMouseDragged, .center) : mouse(.mouseMoved, .left)
         case 1, 2:
             let b = min(c & 0xff, 2), bit = UInt8(1 << b); clicks = max(1, min(3, Int(c >> 8)))
             if kind == 1 { buttons |= bit } else { buttons &= ~bit }
             mouse([[.leftMouseUp, .rightMouseUp, .otherMouseUp], [.leftMouseDown, .rightMouseDown, .otherMouseDown]][kind == 1 ? 1 : 0][Int(b)], [.left, .right, .center][Int(b)])
-        case 3, 4:
-            let code = UInt16(truncatingIfNeeded: c), e = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: kind == 3)
-            if kind == 3 { down.insert(code) } else { down.remove(code) }
-            e?.post(tap: .cghidEventTap)
+        case 3, 4: post(CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: kind == 3))
         case 5: // whole points only, so carry the fraction to the next one
             // Scrolls held up on the way arrive all at once. Do the first now and the rest over the next few moments, or the page leaps.
             scrollLock.lock(); defer { scrollLock.unlock() }
@@ -221,7 +232,7 @@ final class Host: NSObject, SCStreamOutput, SCStreamDelegate {
     func scroll(_ part: Double) {
         func take(_ rest: inout Double) -> Double { let all = rest.rounded(.towardZero), n = part >= 1 ? all : (all * part).rounded(.awayFromZero); rest -= n; return n }
         let x = take(&restX), y = take(&restY); scrolledAt = nowMS()
-        if x != 0 || y != 0 { CGEvent(scrollWheelEvent2Source: source, units: .pixel, wheelCount: 2, wheel1: Int32(y), wheel2: Int32(x), wheel3: 0)?.post(tap: .cghidEventTap) }
+        if x != 0 || y != 0 { post(CGEvent(scrollWheelEvent2Source: source, units: .pixel, wheelCount: 2, wheel1: Int32(y), wheel2: Int32(x), wheel3: 0)) }
     }
     func ease() {
         scrollQ.asyncAfter(deadline: .now() + .milliseconds(8)) {
