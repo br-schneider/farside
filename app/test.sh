@@ -5,7 +5,8 @@ set -eu
 cd "$(dirname "$0")"
 export PATH="$HOME/.blood/bin:$PATH"
 xcrun clang -O2 -Wall srp.c srp_test.c -o srp_test && ./srp_test
-[ -f lib/libfast.dylib ] || ../fast/build.sh >/dev/null
+left_by_a_release() { otool -L lib/libfast.dylib | grep -q Sparkle; }
+if [ ! -f lib/libfast.dylib ] || left_by_a_release; then ../fast/build.sh >/dev/null; fi
 rm -rf build/Farside.app; blood build app.main -o ./app
 mkdir -p ../fast/build/st; cp ../fast/share_test.swift ../fast/build/st/main.swift
 swiftc -O -swift-version 5 -suppress-warnings ../fast/link.swift ../fast/share.swift ../fast/build/st/main.swift -o ../fast/build/share_test
@@ -14,8 +15,9 @@ mkdir -p ../fast/build/at; cp ../fast/attack_test.swift ../fast/build/at/main.sw
 D=$(mktemp -d); trap 'rm -rf "$D"' EXIT
 export SCREENSHARE_HOST=127.0.0.1 SCREENSHARE_USER=tester SCREENSHARE_TEST_PASSWORD="stand-in password" SCREENSHARE_TEST_SECONDS=7
 bad=0
-../fast/build/share_test || bad=1
+../fast/build/share_test >"$D/share.txt" 2>&1 & share=$!
 ../fast/build/attack_test || bad=1
+wait $share || bad=1; cat "$D/share.txt"
 run() { # mode port, text the client or server must print
   python3 -u fake_mac.py "$2" "$1" >"$D/$1.srv" 2>&1 & sleep 1
   SCREENSHARE_PORT=$2 ./app >"$D/$1.cli" 2>&1 || true
@@ -23,7 +25,7 @@ run() { # mode port, text the client or server must print
 }
 need() { if grep -q -- "$2" "$D/$1".*; then echo "ok    $1: $2"; else echo "FAIL  $1: $2"; bad=1; fi; }
 run ok 6100
-for t in "password accepted" "buttons=1 at 320,400" "key down sym=61 code=0" "key down sym=71 code=12" "code=160" "scroll points=0,-30" "released the keyboard: yes"; do need ok "$t"; done
+for t in "password accepted" "buttons=1 at 320,400" "key down sym=61 code=0" "key down sym=71 code=12" "key down sym=77 code=13" "key down sym=68 code=4" "key down sym=6d code=46" "menu stays while controlling: yes" "an open menu gets the keyboard: yes" "another window gets the keyboard: yes" "closing it gives the keyboard back: yes" "code=160" "scroll points=0,-30" "released the keyboard: yes"; do need ok "$t"; done
 if grep -q "sym=7a" "$D/ok.srv"; then echo "FAIL  a key leaked after release"; bad=1; else echo "ok    ok: nothing sent after release"; fi
 run wrong 6101 & run imposter 6102 & run tamper 6103 & run weak 6104 & wait
 need wrong "password wasn't accepted"; need imposter "could not prove it is your Mac"
@@ -35,7 +37,7 @@ head -c 32 /dev/urandom >"$D/key"; head -c 32 /dev/urandom >"$D/other"; chmod 60
 SCREENSHARE_TEST_PASSWORD= SCREENSHARE_FAST_PORT=6110 SCREENSHARE_FAST_TEST_KEY="$D/key" ./app >"$D/fast.cli" 2>&1 && echo "ok    fast: showed pictures" || { echo "FAIL  fast: no pictures"; bad=1; }
 SCREENSHARE_TEST_PASSWORD= SCREENSHARE_FAST_PORT=6110 SCREENSHARE_FAST_TEST_KEY="$D/other" ./app >"$D/stranger.cli" 2>&1 || true
 wait
-need fast "viewer connected"; need fast "input 1 0 x1 at 2"; need fast "input 2 0 x1"; need fast "input 3 0"; need fast "input 3 55"; need fast "input 3 12"; need fast "input 3 160"; need fast "input 4 160"; need fast "input 5"; need fast "released the keyboard: yes"; need fast "viewer left"
+need fast "viewer connected"; need fast "input 1 0 x1 at 2"; need fast "input 2 0 x1"; need fast "input 3 0"; need fast "input 3 55"; need fast "input 3 12"; need fast "input 3 13"; need fast "input 3 4 "; need fast "input 3 46"; need fast "menu stays while controlling: yes"; need fast "an open menu gets the keyboard: yes"; need fast "another window gets the keyboard: yes"; need fast "closing it gives the keyboard back: yes"; need fast "input 3 160"; need fast "input 4 160"; need fast "input 5"; need fast "released the keyboard: yes"; need fast "viewer left"
 if grep -q "input 3 6 " "$D/fast.srv"; then echo "FAIL  fast: a key leaked after release"; bad=1; else echo "ok    fast: nothing sent after release"; fi
 if awk '/input 4 58 /{up=1} /input 1 1 /{exit !up} END{if(!up)exit 1}' "$D/fast.srv"; then echo "ok    fast: let go of a key whose release never came"; else echo "FAIL  fast: a key stayed held during a click"; bad=1; fi
 need stranger "didn't answer"

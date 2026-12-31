@@ -225,7 +225,6 @@ static void login(NSString *password, uint8_t wrap[16]) {
 
 // ---- input; NSEvents are read as AppKit hands them over, before Blood sees them
 static _Atomic bool capturing, user_released;
-static NSMenu *menus;
 static void *hotkeys;
 static NSMutableDictionary<NSNumber *, NSNumber *> *held_keys;
 static uint8_t buttons;
@@ -343,8 +342,6 @@ static void set_capture(bool on) {
     if (on == capturing) return;
     capturing = on;
     if (on) {
-        menus = NSApp.mainMenu;
-        NSApp.mainMenu = [[NSMenu alloc] init];
         hotkeys = PushSymbolicHotKeyMode(kHIHotKeyModeAllDisabled);
         catch_dropped_keys(true);
     } else {
@@ -352,9 +349,32 @@ static void set_capture(bool on) {
         release_all();
         if (hotkeys) PopSymbolicHotKeyMode(hotkeys);
         hotkeys = NULL;
-        NSApp.mainMenu = menus;
     }
     set_title(capture_hint());
+}
+static void capture_if_in_front(void) {
+    pthread_mutex_lock(&mu); bool live = state == LIVE; pthread_mutex_unlock(&mu);
+    if (live && !user_released && NSApp.isActive && win.isKeyWindow) set_capture(true);
+}
+static void take_keyboard_back(void) {
+    if (NSApp.isActive && !NSApp.keyWindow && !NSApp.modalWindow && win.isVisible) [win makeKeyWindow];
+}
+static IMP real_menu_shortcut;
+static BOOL menu_shortcut_unless_capturing(NSMenu *menu, SEL cmd, NSEvent *e) {
+    for (NSMenu *m = menu; capturing && m; m = m.supermenu) if (m == NSApp.mainMenu) return NO;
+    return ((BOOL (*)(id, SEL, NSEvent *))real_menu_shortcut)(menu, cmd, e);
+}
+static void keep_menu_usable(void) {
+    real_menu_shortcut = method_setImplementation(class_getInstanceMethod(NSMenu.class, @selector(performKeyEquivalent:)), (IMP)menu_shortcut_unless_capturing);
+    void (^on)(NSNotificationName, id, void (^)(void)) = ^(NSNotificationName name, id from, void (^then)(void)) {
+        [NSNotificationCenter.defaultCenter addObserverForName:name object:from queue:nil usingBlock:^(NSNotification *n) { then(); }];
+    };
+    on(NSApplicationDidResignActiveNotification, nil, ^{ set_capture(false); });
+    on(NSApplicationDidBecomeActiveNotification, nil, ^{ capture_if_in_front(); });
+    on(NSWindowDidResignKeyNotification, win, ^{ set_capture(false); });
+    on(NSWindowDidBecomeKeyNotification, win, ^{ capture_if_in_front(); });
+    on(NSMenuDidBeginTrackingNotification, NSApp.mainMenu, ^{ set_capture(false); });
+    on(NSMenuDidEndTrackingNotification, NSApp.mainMenu, ^{ capture_if_in_front(); });
 }
 
 static CGRect fit_rect(void) { // top-left origin, points
@@ -993,12 +1013,7 @@ uint64_t ss_start(uint64_t h) {
     win.acceptsMouseMovedEvents = YES;
     Method m = class_getInstanceMethod([NSApplication class], @selector(nextEventMatchingMask:untilDate:inMode:dequeue:));
     real_next_event = method_setImplementation(m, (IMP)hooked_next);
-    NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
-    [nc addObserverForName:NSApplicationDidResignActiveNotification object:nil queue:nil usingBlock:^(NSNotification *n) { set_capture(false); }];
-    [nc addObserverForName:NSApplicationDidBecomeActiveNotification object:nil queue:nil usingBlock:^(NSNotification *n) {
-        pthread_mutex_lock(&mu); bool live = state == LIVE; pthread_mutex_unlock(&mu);
-        if (live && !user_released) set_capture(true);
-    }];
+    keep_menu_usable();
     // The stand-in server on this Mac may be given a password this way; a real Mac never.
     const char *pw = getenv("SCREENSHARE_TEST_PASSWORD");
     if (pw && *pw && [server isEqualToString:@"127.0.0.1"]) {
@@ -1043,7 +1058,8 @@ uint64_t ss_tick(void) {
     if (st == LIVE && pictured && !was_live) {
         was_live = true;
         user_released = false;
-        if (NSApp.isActive) set_capture(true); else set_title(@"click to control");
+        capture_if_in_front();
+        set_title(capture_hint());
     }
     double now = CACurrentMediaTime();
     if (now - last_report > 5) {
@@ -1059,6 +1075,7 @@ uint64_t ss_tick(void) {
         return ask(why) ? 1 : 0;
     }
     let_go();
+    take_keyboard_back();
     if (testing) {
         if (now > test_until) return 0;
         test_input();
@@ -1102,7 +1119,7 @@ static void test_input(void) {
         case 1: mouse(NSEventTypeLeftMouseDown); break;
         case 2: mouse(NSEventTypeLeftMouseUp); break;
         case 3: key(kVK_ANSI_A, true, 0); key(kVK_ANSI_A, false, 0); break;
-        case 4: key(kVK_Command, true, cmd); key(kVK_ANSI_Q, true, cmd); key(kVK_ANSI_Q, false, cmd); key(kVK_Command, false, 0); break;
+        case 4: key(kVK_Command, true, cmd); for (int i = 0; i < 4; i++) { CGKeyCode c = (CGKeyCode[]){kVK_ANSI_Q, kVK_ANSI_W, kVK_ANSI_H, kVK_ANSI_M}[i]; key(c, true, cmd); key(c, false, cmd); } key(kVK_Command, false, 0); break;
         case 5: { CGEventRef e = CGEventCreateScrollWheelEvent(NULL, kCGScrollEventUnitPixel, 2, -30, 0);
             NSRect at = [win convertRectToScreen:NSMakeRect(mid.x, mid.y, 0, 0)];
             CGEventSetLocation(e, CGPointMake(at.origin.x, NSScreen.screens[0].frame.size.height - at.origin.y));
@@ -1110,8 +1127,21 @@ static void test_input(void) {
         case 6: key(kVK_Option, true, kCGEventFlagMaskAlternate | 0x20); break; // its release never comes
         case 7: for (int down = 1; down >= 0; down--) { CGEventRef e = CGEventCreateKeyboardEvent(NULL, MISSION_CONTROL_KEY, down); CGEventSetFlags(e, 0); CGEventPost(kCGSessionEventTap, e); CFRelease(e); } break;
         case 8: mouse(NSEventTypeRightMouseDown); mouse(NSEventTypeRightMouseUp); break;
-        case 9: key(kVK_Command, true, cmd); key(kVK_RightCommand, true, both); break;
-        case 10: fprintf(stderr, "both command keys released the keyboard: %s\n", capturing ? "NO" : "yes"); key(kVK_ANSI_Z, true, 0); key(kVK_ANSI_Z, false, 0); break;
+        case 9: {
+            bool before = capturing, shown = NSApp.mainMenu.numberOfItems > 0 && NSApp.mainMenu.itemArray[0].submenu.numberOfItems > 0;
+            [NSNotificationCenter.defaultCenter postNotificationName:NSMenuDidBeginTrackingNotification object:NSApp.mainMenu]; bool during = capturing;
+            [NSNotificationCenter.defaultCenter postNotificationName:NSMenuDidEndTrackingNotification object:NSApp.mainMenu]; bool after = capturing;
+            NSPanel *other = [[NSPanel alloc] initWithContentRect:NSMakeRect(0, 0, 200, 80) styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
+            other.releasedWhenClosed = NO;
+            [other makeKeyAndOrderFront:nil]; bool elsewhere = capturing;
+            [other close];
+            fprintf(stderr, "menu stays while controlling: %s\n", before && shown ? "yes" : "NO");
+            fprintf(stderr, "an open menu gets the keyboard: %s\n", !during && after ? "yes" : "NO");
+            fprintf(stderr, "another window gets the keyboard: %s\n", !elsewhere ? "yes" : "NO");
+            break; }
+        case 10: fprintf(stderr, "closing it gives the keyboard back: %s\n", capturing && win.isKeyWindow ? "yes" : "NO"); break;
+        case 11: key(kVK_Command, true, cmd); key(kVK_RightCommand, true, both); break;
+        case 12: fprintf(stderr, "both command keys released the keyboard: %s\n", capturing ? "NO" : "yes"); key(kVK_ANSI_Z, true, 0); key(kVK_ANSI_Z, false, 0); break;
         default: break;
     }
 }
