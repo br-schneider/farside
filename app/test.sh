@@ -45,13 +45,14 @@ need stranger "didn't answer"
 "$H" --bind 127.0.0.1 --key "$D/key" --port 6111 --virtual 1280x800@60 --test-square --mbps 25 --seconds 20 >"$D/attacked.srv" 2>&1 & sleep 3
 ../fast/build/attack_test --only none --host-key "$D/key" --port 6111 || bad=1
 wait $! || { echo "FAIL  attack: the sender crashed"; bad=1; }
-"$H" --serve --bind 127.0.0.1 --key "$D/key" --port 6112 --virtual 1280x800@60 --test-square --seconds 14 >"$D/sleep.srv" 2>&1 & host=$!; sleep 3
+"$H" --serve --bind 127.0.0.1 --key "$D/key" --port 6112 --virtual 1280x800@60 --test-square --seconds 18 --log "$D/sleep.srv" >/dev/null 2>&1 & host=$!; sleep 3
 holds() { pmset -g assertions | grep -c "pid $host(.*PreventUserIdle" || true; }
-screen() { [ "$(holds)" = "$2" ] && echo "ok    sleep: $1" || { echo "FAIL  sleep: $1"; bad=1; }; }
+screen() { for i in 1 2 3 4 5 6 7 8 9 10; do [ "$(holds)" = "$2" ] && break; sleep 0.5; done; [ "$(holds)" = "$2" ] && echo "ok    sleep: $1" || { echo "FAIL  sleep: $1"; bad=1; }; }
 screen "nobody connected, the screen may sleep" 0
-../fast/build/attack_test --only stay --host-key "$D/key" --port 6112 --seconds 4 >"$D/stay.cli" & sleep 2
+../fast/build/attack_test --only stay --host-key "$D/key" --port 6112 --seconds 4 >"$D/stay.cli" &
 screen "connected, the screen stays on" 2
-wait $!; sleep 2
+wait $!
 screen "after leaving, the screen may sleep again" 0
 wait $host || { echo "FAIL  sleep: the sender crashed"; bad=1; }
+need sleep "the screen may sleep"
 [ $bad = 0 ] && echo "all passed" || { cat "$D"/*; exit 1; }

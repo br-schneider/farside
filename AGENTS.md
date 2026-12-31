@@ -423,13 +423,12 @@ The signing key is made on each Mac and kept in `~/.config/mac-screen-sharing/`,
 - `VERSION` is the only place the version is written.
 - The two scroll checks in `app/test.sh` fail on the mini (the made-up scroll never arrives, cause unknown; all 55 checks passed on the MacBook on 2026-12-29). Run the suite there by hand, and if only those two fail, release with `SKIP_TESTS=1`. The suite starts its senders with `--bind 127.0.0.1`, because a saved address from the installed Farside Host otherwise makes them unreachable and fails a dozen checks.
 - The bundle identifiers changed to `io.github.br-schneider.farside` and `.farside-host` before the first release, so permissions given to earlier builds must be given again.
-- Settings can be saved instead of passed: `defaults write io.github.br-schneider.farside-host mbps 25`, also `bind`, `port` and `key`.
+- Settings can be saved instead of passed: `defaults write io.github.br-schneider.farside-host mbps 25`, also `bind`, `port`, `key` and `log`. `log` is a full path that Host adds its output to. Without it, output is lost once Sparkle has reopened Host after an update. To check whether anyone is connected, look for "sending the screen" under the installed Host in `pmset -g assertions`.
 
 Tested on the mini with copies signed by the local key and a feed on the same Mac: Host waited for a viewer to leave, updated and reopened; Farside updated on quit; a changed download and a changed feed were both refused. On 2026-12-29 the public 0.1.0, signed and checked by Apple, updated itself to 0.1.1 from GitHub on both Macs: Host in 12 seconds with nobody connected, Farside after it was quit. Each app checks once a day. To make a check due, quit the app and set its `SULastCheckTime` to an old date with `defaults write`. Apple's check took about 20 minutes per upload for 0.1.0 and over two hours in all for 0.1.1. Not tested yet: macOS 15 and 26, and Open at Login.
 
 **For the next version:**
 
-- After Host updates itself, Sparkle reopens it without the log file its LaunchAgent gave it, so its output is lost until it is next restarted. Host should open its own log. Until then the log can't tell you whether anyone is connected: look for "sending the screen" under the installed Host in `pmset -g assertions`.
 - Set `SURequireFeedBundleIdentifier`, which [Sparkle recommends for signed feeds](https://sparkle-project.org/documentation/customization/). Both apps' feeds are signed with the same key, and this ties each feed to its app. Every later feed must then carry `sparkle:bundleIdentifier`, or updates stop.
 - Change the first line of `NOTICE` to Farside. The virtual display is still called "Fast Screen Sharing": before renaming it, check on one Mac that macOS doesn't save a new set of display records for it. Keep the `mac-screen-sharing` settings folder and pairing salt, because existing pairings depend on them.
 

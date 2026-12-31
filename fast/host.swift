@@ -8,9 +8,10 @@ import ScreenCaptureKit
 import ServiceManagement
 import SystemConfiguration
 import VideoToolbox
-setvbuf(stdout, nil, _IOLBF, 0)
 func setting(_ n: String) -> String? { arg(n) ?? UserDefaults.standard.string(forKey: n) }
 let opened = CommandLine.arguments.count == 1, serving = flag("serve") || opened
+if let log = opened ? setting("log") : arg("log") { freopen(log, "a", stdout); freopen(log, "a", stderr) }
+setvbuf(stdout, nil, _IOLBF, 0)
 if opened, Installed.isRelease, Installed.needsMoving { Installed.askToMove(); exit(0) }
 if opened, let id = Bundle.main.bundleIdentifier, NSRunningApplication.runningApplications(withBundleIdentifier: id).contains(where: { $0.processIdentifier != getpid() }) { exit(0) }
 let home = (setting("key") as NSString?)?.deletingLastPathComponent ?? NSHomeDirectory() + "/.config/mac-screen-sharing"
@@ -472,7 +473,11 @@ final class Square: NSObject {
 }
 var square: Square?
 DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-    if testing { guard virtualDisplay != nil, let s = NSScreen.screens.first(where: { ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? UInt32) == display }) else { stop("the test needs --virtual") }; square = Square(s) }
+    if testing {
+        func screen() -> NSScreen? { NSScreen.screens.first { ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? UInt32) == display } }
+        let giveUp = nowMS() + 5000; while virtualDisplay != nil, screen() == nil, nowMS() < giveUp { RunLoop.main.run(until: Date() + 0.05) }
+        guard virtualDisplay != nil, let s = screen() else { stop("the test needs --virtual") }; square = Square(s)
+    }
     Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in host.tidy() }
     if !testing { let t = Timer(timeInterval: 1.0 / 60, repeats: true) { _ in host.cursorTick() }; t.tolerance = 0.004; RunLoop.main.add(t, forMode: .common)
         RunLoop.main.add(Timer(timeInterval: 0.01, repeats: true) { _ in host.shareTick() }, forMode: .common)
